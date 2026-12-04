@@ -1,6 +1,25 @@
 """
-FinChain Intelligence Network (FIN) - A system of interconnected AI agents
-providing comprehensive financial intelligence and blockchain analytics.
+FinChain Intelligence Network (FIN) - Core Framework Package
 """
 
-__version__ = "0.1.0" 
+from .base_agent import BaseAgent, QueryRequest, QueryResponse
+from .data_integration import DataIntegrationManager
+from .llm import LLMClient
+from .orchestrator import FinChainOrchestrator
+from .tools import AgentTool, ToolCallRecord, make_tool
+from .trust import EvidencePackExporter, ResearchHistoryStore, TrustLayer
+
+__all__ = [
+    "AgentTool",
+    "BaseAgent",
+    "DataIntegrationManager",
+    "EvidencePackExporter",
+    "FinChainOrchestrator",
+    "LLMClient",
+    "QueryRequest",
+    "QueryResponse",
+    "ResearchHistoryStore",
+    "ToolCallRecord",
+    "TrustLayer",
+    "make_tool",
+]

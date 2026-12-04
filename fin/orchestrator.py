@@ -1,602 +1,583 @@
 """
-FinChain Orchestrator - Coordinates all specialized agents in the FinChain Intelligence Network.
-Integrated with Fetch.ai uAgents framework.
+FinChain Orchestrator - Autonomous Multi-Agent Supervisor for the
+FinChain Intelligence Network (FIN).
+
+Coordinates specialized agents through a 4-stage agentic workflow:
+1. Plan: Decompose the query into agent assignments (LLM planner or intent router)
+2. Execute: Dispatch sub-tasks concurrently to specialist agents
+3. Handoff: Trigger cross-agent follow-ups when alerts or cross-domain risks emerge
+4. Synthesize: Produce a unified executive summary, ranked insights, and full trace
 """
 
+from __future__ import annotations
+
 import asyncio
+import concurrent.futures
+import inspect
+import json
 import logging
 import re
+import time
 import uuid
-from datetime import datetime
-from typing import Dict, List, Any, Optional, Set
 from collections import defaultdict
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
 
-from uagents import Agent as UAgent, Context, Protocol, Model
-from uagents.resolver import GlobalResolver
+from pydantic import BaseModel, Field
 
-from .base_agent import QueryRequest, QueryResponse, BaseAgent
+from .base_agent import BaseAgent
+from .llm import LLMClient
+from .trust import EvidencePackExporter, ResearchHistoryStore, TrustLayer
 
 
-class OrchestratorRequest(Model):
-    """Model for requests received by the orchestrator."""
+class OrchestratorRequest(BaseModel):
+    """Structured request accepted by the orchestrator."""
+
     query: str
     risk_profile: Optional[str] = None
     context: Optional[Dict[str, Any]] = None
-    request_id: str = str(uuid.uuid4())
+    request_id: str = Field(default_factory=lambda: str(uuid.uuid4()))
 
 
-class OrchestratorResponse(Model):
-    """Model for responses sent by the orchestrator."""
+class OrchestratorResponse(BaseModel):
+    """Structured response produced by the orchestrator."""
+
     query: str
-    agents_consulted: List[str] = []
-    insights: List[Dict[str, Any]] = []
-    recommendations: List[Dict[str, Any]] = []
+    executive_summary: str = ""
+    agents_consulted: List[str] = Field(default_factory=list)
+    insights: List[Dict[str, Any]] = Field(default_factory=list)
+    recommendations: List[Dict[str, Any]] = Field(default_factory=list)
     confidence: float = 0.0
+    execution_trace: Dict[str, Any] = Field(default_factory=dict)
     additional_data: Optional[Dict[str, Any]] = None
     request_id: str = ""
-    timestamp: str = datetime.now().isoformat()
+    timestamp: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
 class FinChainOrchestrator:
     """
-    The FinChain Orchestrator is responsible for:
-    1. Managing all specialized agents in the network
-    2. Routing user queries to the appropriate agents
-    3. Synthesizing responses from multiple agents
-    4. Providing a unified interface for users
-    Now integrated with uAgents framework for enhanced agent communication.
+    Autonomous supervisor orchestrating all specialized agents in the
+    FinChain Intelligence Network.
     """
-    
-    def __init__(self, config: Optional[Dict[str, Any]] = None):
-        """
-        Initialize the FinChain Orchestrator.
-        
-        Args:
-            config: Optional configuration parameters
-        """
+
+    AGENT_KEYWORDS: Dict[str, List[str]] = {
+        "blockchain_analyst": [
+            "blockchain", "transaction", "smart contract", "contract", "wallet",
+            "address", "block", "hash", "ethereum", "solana", "gas", "security",
+            "vulnerability", "audit", "anomaly", "0x", "node", "on-chain",
+        ],
+        "crypto_economics": [
+            "tokenomics", "token", "defi", "yield", "farming", "liquidity", "amm",
+            "lending", "sustainability", "staking", "inflation", "supply", "tvl",
+            "protocol", "uniswap", "aave", "curve", "lido", "valuation", "crypto",
+        ],
+        "fintech_navigator": [
+            "fintech", "trend", "payment", "banking", "news", "innovation", "api",
+            "open banking", "embedded finance", "bnpl", "upi", "rail", "rwa",
+            "stablecoin", "settlement", "market movement",
+        ],
+        "ml_investment_strategist": [
+            "investment", "invest", "predict", "forecast", "portfolio", "strategy",
+            "risk", "return", "asset", "allocation", "recommend", "optimize",
+            "balance", "diversify", "rebalance", "sharpe", "machine learning", "ml",
+        ],
+        "regulatory_compliance": [
+            "regulation", "regulatory", "compliance", "legal", "law", "jurisdiction",
+            "framework", "policy", "aml", "kyc", "gdpr", "sec", "mica", "dora",
+            "pmla", "fiu", "rbi", "sebi", "license", "travel rule", "tax",
+        ],
+    }
+
+    def __init__(
+        self,
+        config: Optional[Dict[str, Any]] = None,
+        llm_client: Optional[LLMClient] = None,
+    ):
         self.logger = logging.getLogger("fin.orchestrator")
         self.config = config or {}
-        self.agents = {}
-        self.agent_addresses = {}
-        self.conversation_history = []
-        self.agent_affinities = defaultdict(float)
-        
-        # Initialize uAgent for the orchestrator
-        self.seed = self.config.get("seed", f"orchestrator-{uuid.uuid4()}")
-        self.uagent = UAgent(name="finchain_orchestrator", seed=self.seed)
-        
-        # Create protocol for receiving requests
-        self.protocol = Protocol("orchestrator_protocol")
-        
-        # Register message handler
-        @self.protocol.on_message(model=OrchestratorRequest)
-        async def handle_orchestrator_request(ctx: Context, sender: str, msg: OrchestratorRequest):
-            self.logger.info(f"Received orchestration request from {sender}: {msg.query}")
-            
-            # Process the request
-            response = await self.process_query_async(msg.query, msg.risk_profile, msg.context)
-            
-            # Create the response object
-            orchestrator_response = OrchestratorResponse(
-                query=msg.query,
-                agents_consulted=response.get("agents_consulted", []),
-                insights=response.get("insights", []),
-                recommendations=response.get("recommendations", []),
-                confidence=response.get("confidence", 0.0),
-                additional_data={k: v for k, v in response.items() 
-                                if k not in ["query", "agents_consulted", "insights", 
-                                             "recommendations", "confidence"]},
-                request_id=msg.request_id,
-                timestamp=datetime.now().isoformat()
-            )
-            
-            # Send the response
-            await ctx.send(sender, orchestrator_response)
-        
-        # Include the protocol in the orchestrator agent
-        self.uagent.include(self.protocol)
-        
-        # Initialize the resolver for agent discovery
-        self.resolver = GlobalResolver()
-        
-        # Complete initialization
-        self._initialize_orchestrator()
-    
-    def _initialize_orchestrator(self):
-        """Set up the orchestrator with default agents and configurations."""
-        self.logger.info("Initializing FinChain Orchestrator with uAgents integration")
-    
-    def register_agent(self, agent: BaseAgent):
-        """
-        Register a new agent with the orchestrator.
-        
-        Args:
-            agent: The agent instance to register
-        """
+        self.orchestrator_id = f"fin://orchestrator/{uuid.uuid4().hex[:8]}"
+        self.agents: Dict[str, BaseAgent] = {}
+        self.conversation_history: List[Dict[str, Any]] = []
+        self.agent_affinities: Dict[str, float] = defaultdict(float)
+        self.llm_client = llm_client or LLMClient(self.config.get("llm", {}))
+        self.enable_handoffs: bool = bool(self.config.get("enable_handoffs", True))
+        self.persist_history: bool = bool(self.config.get("persist_history", True))
+        self.history_store: Optional[ResearchHistoryStore] = (
+            ResearchHistoryStore(self.config.get("history_db_path", "data/research_history.db"))
+            if self.persist_history
+            else None
+        )
+        self.evidence_exporter = EvidencePackExporter(
+            self.config.get("evidence_pack_dir", "data/evidence_packs")
+        )
+        self.logger.info(
+            "Initialized FinChainOrchestrator (%s, mode=%s)",
+            self.orchestrator_id,
+            "llm_agentic" if self.llm_client.is_available else "tool_autonomous",
+        )
+
+    def register_agent(self, agent: BaseAgent) -> None:
+        """Register a specialized agent with the orchestrator."""
         self.agents[agent.name] = agent
-        self.agent_addresses[agent.name] = agent.uagent.address
-        self.logger.info(f"Registered agent: {agent.name} with address {agent.uagent.address}")
-    
-    async def process_query_async(self, query: str, risk_profile: Optional[str] = None, 
-                                  context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        self.logger.info("Registered agent: %s", agent.name)
+
+    def get_registered_agents(self) -> List[str]:
+        """Return names of all registered agents."""
+        return list(self.agents.keys())
+
+    async def process_query_async(
+        self,
+        query: str,
+        risk_profile: Optional[str] = None,
+        context: Optional[Dict[str, Any]] = None,
+        currency: str = "USD",
+        holdings: Optional[Any] = None,
+    ) -> Dict[str, Any]:
         """
-        Process a user query asynchronously by routing it to the appropriate agents.
-        
-        Args:
-            query: The user's query string
-            risk_profile: Optional risk profile for investment-related queries
-            context: Optional additional context for the query
-            
-        Returns:
-            A dictionary containing the orchestrated response
+        Run the full multi-agent pipeline asynchronously:
+        Plan -> Parallel Agent Execution -> Cross-Agent Handoffs -> Synthesis -> Trust & History.
         """
-        query_timestamp = datetime.now().isoformat()
-        context = context or {}
-        
-        # Append risk profile to query if provided
+        started = time.perf_counter()
+        query_timestamp = datetime.now(timezone.utc).isoformat()
+        context = dict(context or {})
+        currency_code = (currency or "USD").upper()
+        context["currency"] = currency_code
+        if holdings is not None:
+            context["holdings"] = holdings
+
         if risk_profile and risk_profile.lower() != "not specified":
             full_query = f"{query} (Risk Profile: {risk_profile})"
+            context["risk_profile"] = risk_profile.lower()
         else:
             full_query = query
-        
-        # Store query in conversation history
-        self.conversation_history.append({
-            "role": "user",
-            "content": full_query,
-            "timestamp": query_timestamp
-        })
-        
-        # Create a context object
+
+        self.conversation_history.append(
+            {"role": "user", "content": full_query, "timestamp": query_timestamp}
+        )
+
         query_context = self._create_context(full_query)
         query_context.update(context)
-        
-        # Identify relevant agents
-        relevant_agents = self._identify_relevant_agents(full_query)
-        self.logger.info(f"Identified relevant agents: {', '.join(relevant_agents)}")
-        
-        # Create a request ID for this query
+
+        # Stage 1: Agentic Planning
+        plan = await self._plan_execution(full_query, query_context)
+        selected_agents = [step["agent"] for step in plan["steps"] if step["agent"] in self.agents]
+        if not selected_agents:
+            selected_agents = self._identify_relevant_agents(full_query)
+            plan["steps"] = [{"agent": a, "subtask": full_query} for a in selected_agents]
+        if holdings is not None and "ml_investment_strategist" in self.agents and "ml_investment_strategist" not in selected_agents:
+            selected_agents.append("ml_investment_strategist")
+            plan["steps"].append({"agent": "ml_investment_strategist", "subtask": full_query})
+
+        self.logger.info("Dispatching query to agents: %s", ", ".join(selected_agents))
+
+        # Stage 2: Concurrent Agent Execution
         request_id = str(uuid.uuid4())
-        
-        # Create tasks to query all relevant agents
-        agent_tasks = []
-        for agent_name in relevant_agents:
-            if agent_name in self.agents:
-                agent_task = self._query_agent(agent_name, full_query, query_context, request_id)
-                agent_tasks.append(agent_task)
-        
-        # Wait for all agent responses
-        agent_responses = {}
-        if agent_tasks:
-            results = await asyncio.gather(*agent_tasks, return_exceptions=True)
-            
-            for agent_name, result in zip(relevant_agents, results):
-                if isinstance(result, Exception):
-                    self.logger.error(f"Error processing query with agent {agent_name}: {result}")
-                    agent_responses[agent_name] = {
-                        "error": str(result),
-                        "insights": [f"Error occurred: {str(result)}"],
-                        "recommendations": ["Please try again or reformulate your query"],
-                        "confidence": 0.0
+        subtask_map = {s["agent"]: s.get("subtask", full_query) for s in plan["steps"]}
+        agent_tasks = [
+            self._query_agent(name, subtask_map.get(name, full_query), query_context, request_id)
+            for name in selected_agents
+        ]
+        results = await asyncio.gather(*agent_tasks, return_exceptions=True)
+
+        agent_responses: Dict[str, Dict[str, Any]] = {}
+        for agent_name, result in zip(selected_agents, results):
+            if isinstance(result, Exception):
+                self.logger.error("Agent %s failed: %s", agent_name, result)
+                agent_responses[agent_name] = {
+                    "error": str(result),
+                    "insights": [f"Agent {agent_name} encountered an error: {result}"],
+                    "recommendations": ["Retry or verify external data connectivity."],
+                    "confidence": 0.0,
+                    "tool_calls": [],
+                    "reasoning_steps": [],
+                }
+            else:
+                agent_responses[agent_name] = result
+                if "confidence" in result:
+                    self.agent_affinities[agent_name] += float(result["confidence"]) * 0.1
+
+        # Stage 3: Autonomous Cross-Agent Handoff (bounded to 1 follow-up round)
+        handoffs: List[Dict[str, Any]] = []
+        if self.enable_handoffs:
+            handoff_targets = self._determine_handoffs(full_query, agent_responses)
+            if handoff_targets:
+                ho_tasks = []
+                for target_agent, reason in handoff_targets:
+                    handoff_ctx = {
+                        **query_context,
+                        "prior_findings": {
+                            k: v.get("insights", [])[:2] for k, v in agent_responses.items()
+                        },
                     }
-                else:
-                    agent_responses[agent_name] = result
-                    
-                    # Update agent affinity based on confidence score
-                    if "confidence" in result:
-                        self.agent_affinities[agent_name] += result["confidence"] * 0.1
-        
-        # Synthesize the responses
-        synthesized_response = self._synthesize_responses(full_query, agent_responses, query_context)
-        
-        # Store response in conversation history
-        self.conversation_history.append({
-            "role": "system",
-            "content": synthesized_response,
-            "timestamp": datetime.now().isoformat(),
-            "query_timestamp": query_timestamp
-        })
-        
-        return synthesized_response
-    
-    def process_query(self, query: str, risk_profile: Optional[str] = None, 
-                    context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """
-        Synchronous wrapper for process_query_async.
-        
-        Args:
-            query: The user's query string
-            risk_profile: Optional risk profile for investment-related queries
-            context: Optional additional context for the query
-            
-        Returns:
-            A dictionary containing the orchestrated response
-        """
-        # Create a new event loop for this thread if there isn't one
+                    handoffs.append({"target_agent": target_agent, "reason": reason})
+                    ho_tasks.append(
+                        self._query_agent(
+                            target_agent,
+                            f"{full_query} — Handoff focus: {reason}",
+                            handoff_ctx,
+                            request_id,
+                        )
+                    )
+                ho_results = await asyncio.gather(*ho_tasks, return_exceptions=True)
+                for (target_agent, _), ho_res in zip(handoff_targets, ho_results):
+                    if not isinstance(ho_res, Exception):
+                        agent_responses[target_agent] = ho_res
+
+        # Stage 4: Multi-Agent Synthesis + Trust Layer + Persisted History
+        elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
+        synthesized = await self._synthesize_responses(
+            full_query, agent_responses, query_context, plan, handoffs, elapsed_ms
+        )
+        synthesized["currency"] = currency_code
+        synthesized["trust_report"] = TrustLayer.build_report(synthesized)
+        if self.history_store is not None:
+            synthesized["run_id"] = self.history_store.save_run(synthesized, risk_profile=risk_profile)
+        else:
+            synthesized["run_id"] = f"run_{uuid.uuid4().hex[:10]}"
+
+        self.conversation_history.append(
+            {
+                "role": "system",
+                "content": synthesized.get("executive_summary", ""),
+                "agents_consulted": synthesized["agents_consulted"],
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+        return synthesized
+
+    def process_query(
+        self,
+        query: str,
+        risk_profile: Optional[str] = None,
+        context: Optional[Dict[str, Any]] = None,
+        currency: str = "USD",
+        holdings: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Synchronous wrapper safe inside or outside an active event loop."""
         try:
-            loop = asyncio.get_event_loop()
+            asyncio.get_running_loop()
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                return pool.submit(
+                    asyncio.run,
+                    self.process_query_async(
+                        query, risk_profile=risk_profile, context=context, currency=currency, holdings=holdings
+                    ),
+                ).result()
         except RuntimeError:
-            # No event loop in this thread
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-        
-        # Run the async method
-        try:
-            return loop.run_until_complete(
-                self.process_query_async(query, risk_profile, context)
+            return asyncio.run(
+                self.process_query_async(
+                    query, risk_profile=risk_profile, context=context, currency=currency, holdings=holdings
+                )
             )
-        finally:
-            # Clean up if we created a new loop
-            if loop != asyncio.get_event_loop():
-                loop.close()
-    
-    async def _query_agent(self, agent_name: str, query: str, context: Dict[str, Any], 
-                           request_id: str) -> Dict[str, Any]:
-        """
-        Query an agent asynchronously using uAgents messaging.
-        
-        Args:
-            agent_name: The name of the agent to query
-            query: The query string
-            context: Query context
-            request_id: Request identifier
-            
-        Returns:
-            Agent response dictionary
-        """
-        agent = self.agents[agent_name]
-        agent_address = self.agent_addresses[agent_name]
-        
-        # For real uAgents integration, we would send a message to the agent
-        # and wait for a response. For this implementation, we're calling the
-        # agent's process_query method directly.
-        
-        # Direct method call (fallback approach)
-        try:
-            return agent.process_query(query)
-        except Exception as e:
-            self.logger.error(f"Error querying agent {agent_name}: {e}")
-            raise
-    
-    def _create_context(self, query: str) -> Dict[str, Any]:
-        """
-        Create a context object for the current query.
-        
-        Args:
-            query: The user's query string
-            
-        Returns:
-            A dictionary containing context information
-        """
-        # Extract recent conversation (last 5 exchanges)
-        recent_conversation = self.conversation_history[-10:] if len(self.conversation_history) > 10 else self.conversation_history
-        
-        # Determine if query is a follow-up question
-        is_followup = len(self.conversation_history) > 1
-        
-        # Extract entities and keywords
-        entities = self._extract_entities(query)
-        
-        return {
-            "recent_conversation": recent_conversation,
-            "is_followup": is_followup,
-            "entities": entities,
-            "timestamp": datetime.now().isoformat()
-        }
-    
-    def _extract_entities(self, text: str) -> Dict[str, List[str]]:
-        """
-        Extract entities and keywords from text.
-        This is a simplified implementation - in production, use a proper NER system.
-        
-        Args:
-            text: The text to extract entities from
-            
-        Returns:
-            Dictionary of entity types and their values
-        """
-        entities = {
-            "cryptocurrencies": [],
-            "companies": [],
-            "regulations": [],
-            "technologies": []
-        }
-        
-        # Simple pattern matching
-        crypto_patterns = ["bitcoin", "ethereum", "solana", "cardano", "ripple", "xrp", "bnb", "chainlink"]
-        for crypto in crypto_patterns:
-            if re.search(r'\b' + crypto + r'\b', text.lower()):
-                entities["cryptocurrencies"].append(crypto.title())
-        
-        company_patterns = ["binance", "coinbase", "kraken", "metamask", "uniswap", "aave", "compound"]
-        for company in company_patterns:
-            if re.search(r'\b' + company + r'\b', text.lower()):
-                entities["companies"].append(company.title())
-        
-        regulation_patterns = ["mifid", "gdpr", "kyc", "aml", "fatf", "mica", "howey"]
-        for reg in regulation_patterns:
-            if re.search(r'\b' + reg + r'\b', text.lower()):
-                entities["regulations"].append(reg.upper())
-        
-        tech_patterns = ["blockchain", "defi", "nft", "dao", "smart contract", "layer 2", "rollup"]
-        for tech in tech_patterns:
-            if re.search(r'\b' + tech + r'\b', text.lower()):
-                entities["technologies"].append(tech.title())
-        
-        return entities
-    
-    def _identify_relevant_agents(self, query: str) -> List[str]:
-        """
-        Determine which agents are most relevant for the given query.
-        
-        Args:
-            query: The user's query string
-            
-        Returns:
-            A list of agent names that should process the query
-        """
-        return self._keyword_based_agent_selection(query)
-    
-    def _keyword_based_agent_selection(self, query: str) -> List[str]:
-        """
-        Use keyword matching to identify relevant agents.
-        
-        Args:
-            query: The user's query string
-            
-        Returns:
-            A list of relevant agent names
-        """
-        query_lower = query.lower()
-        relevant_agents = set()
-        
-        # Define keywords for each agent
-        agent_keywords = {
-            "blockchain_analyst": [
-                "blockchain", "transaction", "smart contract", "crypto", "token", "wallet", 
-                "address", "block", "hash", "ethereum", "bitcoin", "node", "mining", 
-                "consensus", "security", "vulnerability", "audit", "gas"
-            ],
-            "crypto_economics": [
-                "tokenomics", "token economics", "token model", "defi", "yield", "farming", 
-                "liquidity", "amm", "lending", "sustainability", "governance", "staking", 
-                "inflation", "supply", "demand", "incentive", "tvl", "protocol"
-            ],
-            "fintech_navigator": [
-                "fintech", "trend", "regulation", "market", "payment", "banking", "finance", 
-                "news", "innovation", "technology", "digital", "mobile", "api", "platform", 
-                "integration", "data", "open banking", "financial", "inclusion"
-            ],
-            "ml_investment_strategist": [
-                "investment", "predict", "forecast", "portfolio", "strategy", "risk", 
-                "return", "asset", "allocation", "recommendation", "model", "algorithm", 
-                "optimize", "balance", "diversify", "rebalance", "machine learning", "ai"
-            ],
-            "regulatory_compliance": [
-                "regulation", "compliance", "legal", "law", "jurisdiction", "framework", 
-                "policy", "governance", "aml", "kyc", "reporting", "requirement", "gdpr", 
-                "sec", "mifid", "authority", "license"
+
+    def export_evidence_pack(self, response: Dict[str, Any]) -> tuple[str, str]:
+        """Export a run response into HTML and JSON evidence pack files."""
+        return self.evidence_exporter.export(response)
+
+    async def _plan_execution(self, query: str, context: Dict[str, Any]) -> Dict[str, Any]:
+        """Plan which agents to invoke and what sub-task each owns."""
+        if self.llm_client.is_available and self.agents:
+            roster = [
+                {
+                    "name": name,
+                    "description": getattr(agent, "description", ""),
+                    "capabilities": agent.get_capabilities() if hasattr(agent, "get_capabilities") else [],
+                }
+                for name, agent in self.agents.items()
             ]
-        }
-        
-        # Find matching keywords
-        for agent_name, keywords in agent_keywords.items():
-            if agent_name in self.agents:  # Only consider registered agents
-                for keyword in keywords:
-                    if keyword in query_lower:
-                        relevant_agents.add(agent_name)
-                        break
-        
-        # Consider agent affinities for disambiguating similar queries
-        if len(relevant_agents) > 3:
-            agent_scores = [(agent, self.agent_affinities[agent]) for agent in relevant_agents]
-            agent_scores.sort(key=lambda x: x[1], reverse=True)
-            relevant_agents = {agent for agent, _ in agent_scores[:3]}
-        
-        # If no agents were deemed relevant or not enough agents matched, add agents with highest affinity
-        if len(relevant_agents) < 2:
-            additional_agents = sorted(
-                [(a, self.agent_affinities[a]) for a in self.agents if a not in relevant_agents],
-                key=lambda x: x[1],
-                reverse=True
+            prompt = (
+                "You are the supervisor planner for the FinChain Intelligence Network.\n"
+                "Select the 1 to 3 most relevant specialist agents for the user's query and assign each a focused subtask.\n"
+                f"Available agents:\n{json.dumps(roster, indent=2)}\n\n"
+                f"User Query: {query}\n"
+                'Respond ONLY with JSON: {"rationale": "...", "steps": [{"agent": "agent_name", "subtask": "..."}]}'
             )
-            for agent, _ in additional_agents[:2 - len(relevant_agents)]:
-                relevant_agents.add(agent)
-        
-        # Still no relevant agents? Use all agents as fallback
-        if not relevant_agents:
-            return list(self.agents.keys())
-        
-        return list(relevant_agents)
-    
-    def _synthesize_responses(self, query: str, agent_responses: Dict[str, Dict[str, Any]], 
-                              context: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        Synthesize responses from multiple agents into a coherent answer.
-        
-        Args:
-            query: The original user query
-            agent_responses: Dictionary mapping agent names to their responses
-            context: The context object with conversation history and entities
-            
-        Returns:
-            A unified response dictionary
-        """
-        synthesized = {
+            try:
+                msg = await self.llm_client.chat_with_tools(
+                    messages=[{"role": "user", "content": prompt}],
+                    temperature=0.1,
+                    json_mode=True,
+                )
+                parsed = BaseAgent._parse_llm_json(msg.content or "")
+                # Parse raw JSON directly since planner schema differs from agent schema
+                raw = (msg.content or "").strip()
+                if raw.startswith("```"):
+                    raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.DOTALL).strip()
+                data = json.loads(raw)
+                steps = [
+                    s for s in data.get("steps", []) if isinstance(s, dict) and s.get("agent") in self.agents
+                ]
+                if steps:
+                    return {
+                        "planner": "llm_supervisor",
+                        "rationale": data.get("rationale", "LLM-planned multi-agent routing."),
+                        "steps": steps[:3],
+                    }
+            except Exception as exc:
+                self.logger.debug("LLM planner failed (%s); using deterministic router.", exc)
+
+        relevant = self._identify_relevant_agents(query)
+        return {
+            "planner": "intent_router",
+            "rationale": f"Routed by domain intent & entity matching to {', '.join(relevant)}.",
+            "steps": [{"agent": a, "subtask": query} for a in relevant],
+        }
+
+    def _determine_handoffs(
+        self, query: str, agent_responses: Dict[str, Dict[str, Any]]
+    ) -> List[tuple[str, str]]:
+        """Detect cross-domain signals warranting a follow-up specialist handoff."""
+        handoffs: List[tuple[str, str]] = []
+        # If blockchain_analyst flagged alerts and regulatory_compliance hasn't run yet
+        ba = agent_responses.get("blockchain_analyst", {})
+        if (
+            ba.get("alerts")
+            and "regulatory_compliance" in self.agents
+            and "regulatory_compliance" not in agent_responses
+            and any(k in query.lower() for k in ("defi", "launch", "platform", "token", "contract"))
+        ):
+            handoffs.append(
+                (
+                    "regulatory_compliance",
+                    "BlockchainAnalyst flagged smart-contract/operational alerts; assess regulatory exposure.",
+                )
+            )
+        return handoffs[:1]
+
+    async def _query_agent(
+        self,
+        agent_name: str,
+        query: str,
+        context: Dict[str, Any],
+        request_id: str,
+    ) -> Dict[str, Any]:
+        """Dispatch a query asynchronously to a registered agent."""
+        agent = self.agents[agent_name]
+        # Prefer async agentic execution on real BaseAgent subclasses; fall back to process_query for mocks
+        if inspect.iscoroutinefunction(getattr(type(agent), "aprocess_query", None)):
+            return await agent.aprocess_query(query, context)
+        return await asyncio.to_thread(agent.process_query, query)
+
+    def _create_context(self, query: str) -> Dict[str, Any]:
+        recent = self.conversation_history[-10:]
+        return {
+            "recent_conversation": recent,
+            "is_followup": len(self.conversation_history) > 1,
+            "entities": self._extract_entities(query),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+
+    def _extract_entities(self, text: str) -> Dict[str, List[str]]:
+        text_lower = text.lower()
+        entities: Dict[str, List[str]] = {
+            "cryptocurrencies": [],
+            "protocols": [],
+            "regulations": [],
+            "technologies": [],
+            "addresses": re.findall(r"\b0x[a-fA-F0-9]{40}\b", text),
+        }
+        for c in ("bitcoin", "ethereum", "solana", "cardano", "avalanche", "chainlink", "polygon"):
+            if re.search(rf"\b{c}\b", text_lower):
+                entities["cryptocurrencies"].append(c.title())
+        for p in ("uniswap", "aave", "compound", "curve", "lido", "makerdao", "stripe", "plaid"):
+            if re.search(rf"\b{p}\b", text_lower):
+                entities["protocols"].append(p.title())
+        for r in ("mica", "dora", "gdpr", "kyc", "aml", "sec", "pmla", "dpdp", "mifid", "fatf"):
+            if re.search(rf"\b{r}\b", text_lower):
+                entities["regulations"].append(r.upper())
+        for t in ("blockchain", "defi", "smart contract", "open banking", "real-time payments", "rwa"):
+            if re.search(rf"\b{re.escape(t)}\b", text_lower):
+                entities["technologies"].append(t.title())
+        return entities
+
+    def _identify_relevant_agents(self, query: str) -> List[str]:
+        """Score registered agents by keyword/entity overlap and select the most relevant."""
+        query_lower = query.lower()
+        scored: List[tuple[str, int]] = []
+
+        for agent_name, keywords in self.AGENT_KEYWORDS.items():
+            if agent_name in self.agents:
+                hits = sum(1 for kw in keywords if kw in query_lower)
+                if hits > 0:
+                    scored.append((agent_name, hits))
+
+        scored.sort(key=lambda x: (x[1], self.agent_affinities[x[0]]), reverse=True)
+        selected = [name for name, _ in scored[:3]]
+
+        if not selected:
+            return list(self.agents.keys())[:3]
+        return selected
+
+    async def _synthesize_responses(
+        self,
+        query: str,
+        agent_responses: Dict[str, Dict[str, Any]],
+        context: Dict[str, Any],
+        plan: Dict[str, Any],
+        handoffs: List[Dict[str, Any]],
+        elapsed_ms: float,
+    ) -> Dict[str, Any]:
+        """Combine specialist outputs into a unified response with executive summary & trace."""
+        synthesized: Dict[str, Any] = {
             "query": query,
+            "executive_summary": "",
             "agents_consulted": list(agent_responses.keys()),
             "insights": [],
             "recommendations": [],
             "confidence": 0.0,
             "entities": context.get("entities", {}),
             "portfolio_allocation": None,
-            "timestamp": datetime.now().isoformat()
+            "portfolio_metrics": None,
+            "backtest_series": None,
+            "holdings_analysis": None,
+            "defi_tvl_data": None,
+            "news_sentiment": None,
+            "alerts": [],
+            "risks": [],
+            "execution_trace": {
+                "planner": plan,
+                "handoffs": handoffs,
+                "total_duration_ms": elapsed_ms,
+                "mode": "llm_agentic" if self.llm_client.is_available else "tool_autonomous",
+                "agents": {},
+            },
+            "timestamp": datetime.now(timezone.utc).isoformat(),
         }
-        
-        # Track insights and recommendations to avoid duplicates
-        seen_insights = set()
-        seen_recommendations = set()
-        
-        # Extract additional data from responses
-        for agent_name, response in agent_responses.items():
-            # Handle portfolio allocation if present (from ML Investment Strategist)
-            if agent_name == "ml_investment_strategist" and "portfolio_allocation" in response:
-                synthesized["portfolio_allocation"] = response["portfolio_allocation"]
-            
-            # Process all other fields that might contain useful data
-            for key, value in response.items():
-                if key not in ["insights", "recommendations", "confidence"] and key not in synthesized:
-                    synthesized[key] = value
-        
-        # Extract insights and recommendations from each agent response with deduplication
-        for agent_name, response in agent_responses.items():
-            if "insights" in response:
-                for insight in response["insights"]:
-                    # Convert insight to string if it's not already
-                    insight_str = insight if isinstance(insight, str) else str(insight)
-                    
-                    # Check for semantic duplicates (not just exact matches)
-                    is_duplicate = False
-                    for seen_insight in seen_insights:
-                        similarity = self._text_similarity(insight_str, seen_insight)
-                        if similarity > 0.8:  # High similarity threshold
-                            is_duplicate = True
-                            break
-                    
-                    if not is_duplicate:
-                        seen_insights.add(insight_str)
-                        synthesized["insights"].append({
-                            "content": insight_str,
+
+        seen_insights: List[str] = []
+        seen_recs: List[str] = []
+        total_weight = 0.0
+        weighted_conf = 0.0
+
+        for agent_name, resp in agent_responses.items():
+            if not isinstance(resp, dict):
+                continue
+
+            if resp.get("portfolio_allocation") and not synthesized["portfolio_allocation"]:
+                synthesized["portfolio_allocation"] = resp["portfolio_allocation"]
+            if resp.get("portfolio_metrics") and not synthesized["portfolio_metrics"]:
+                synthesized["portfolio_metrics"] = resp["portfolio_metrics"]
+            if resp.get("backtest_series") and not synthesized["backtest_series"]:
+                synthesized["backtest_series"] = resp["backtest_series"]
+            if resp.get("holdings_analysis") and not synthesized["holdings_analysis"]:
+                synthesized["holdings_analysis"] = resp["holdings_analysis"]
+            if resp.get("defi_tvl_data") and not synthesized["defi_tvl_data"]:
+                synthesized["defi_tvl_data"] = resp["defi_tvl_data"]
+            if resp.get("news_sentiment") and not synthesized["news_sentiment"]:
+                synthesized["news_sentiment"] = resp["news_sentiment"]
+            if resp.get("alerts"):
+                synthesized["alerts"].extend(resp["alerts"])
+            if resp.get("risks"):
+                synthesized["risks"].extend(resp["risks"])
+
+            synthesized["execution_trace"]["agents"][agent_name] = {
+                "mode": resp.get("mode", "tool_autonomous"),
+                "confidence": resp.get("confidence", 0.0),
+                "reasoning_steps": resp.get("reasoning_steps", []),
+                "tool_calls": resp.get("tool_calls", []),
+            }
+
+            for insight in resp.get("insights", []):
+                text = str(insight)
+                if not any(self._text_similarity(text, s) > 0.8 for s in seen_insights):
+                    seen_insights.append(text)
+                    synthesized["insights"].append(
+                        {
+                            "content": text,
                             "source": agent_name,
-                            "relevance": self._calculate_relevance(insight_str, query)
-                        })
-                    
-            if "recommendations" in response:
-                for recommendation in response["recommendations"]:
-                    # Convert recommendation to string if it's not already
-                    rec_str = recommendation if isinstance(recommendation, str) else str(recommendation)
-                    
-                    # Check for semantic duplicates
-                    is_duplicate = False
-                    for seen_rec in seen_recommendations:
-                        similarity = self._text_similarity(rec_str, seen_rec)
-                        if similarity > 0.8:  # High similarity threshold
-                            is_duplicate = True
-                            break
-                    
-                    if not is_duplicate:
-                        seen_recommendations.add(rec_str)
-                        synthesized["recommendations"].append({
-                            "content": rec_str,
+                            "relevance": round(self._calculate_relevance(text, query), 3),
+                        }
+                    )
+
+            for rec in resp.get("recommendations", []):
+                text = str(rec)
+                if not any(self._text_similarity(text, s) > 0.8 for s in seen_recs):
+                    seen_recs.append(text)
+                    synthesized["recommendations"].append(
+                        {
+                            "content": text,
                             "source": agent_name,
-                            "relevance": self._calculate_relevance(rec_str, query)
-                        })
-                    
-            # Aggregate confidence scores with weighting by agent affinity
-            if "confidence" in response:
-                agent_weight = 1.0 + self.agent_affinities.get(agent_name, 0)
-                synthesized["confidence"] += (response["confidence"] * agent_weight)
-        
-        # Normalize confidence score
-        if agent_responses:
-            total_weight = sum(1.0 + self.agent_affinities.get(name, 0) for name in agent_responses.keys())
-            synthesized["confidence"] /= total_weight
-            synthesized["confidence"] = min(1.0, max(0.0, synthesized["confidence"]))  # Ensure valid range
-        
-        # Sort insights and recommendations by relevance
-        synthesized["insights"].sort(key=lambda x: x.get("relevance", 0), reverse=True)
-        synthesized["recommendations"].sort(key=lambda x: x.get("relevance", 0), reverse=True)
-        
+                            "relevance": round(self._calculate_relevance(text, query), 3),
+                        }
+                    )
+
+            if "confidence" in resp:
+                w = 1.0 + self.agent_affinities.get(agent_name, 0.0)
+                weighted_conf += float(resp["confidence"]) * w
+                total_weight += w
+
+        if total_weight > 0:
+            synthesized["confidence"] = round(min(1.0, max(0.0, weighted_conf / total_weight)), 2)
+
+        synthesized["insights"].sort(key=lambda x: x["relevance"], reverse=True)
+        synthesized["recommendations"].sort(key=lambda x: x["relevance"], reverse=True)
+        synthesized["executive_summary"] = await self._build_executive_summary(query, synthesized)
         return synthesized
-    
-    def _text_similarity(self, text1: str, text2: str) -> float:
-        """
-        Calculate a simple similarity score between two text strings.
-        
-        Args:
-            text1: First text string
-            text2: Second text string
-            
-        Returns:
-            Similarity score between 0 and 1
-        """
-        # Simple word overlap measure (Jaccard similarity)
-        words1 = set(re.findall(r'\b\w+\b', text1.lower()))
-        words2 = set(re.findall(r'\b\w+\b', text2.lower()))
-        
-        if not words1 or not words2:
+
+    async def _build_executive_summary(self, query: str, synthesized: Dict[str, Any]) -> str:
+        """Generate a concise executive summary (LLM-assisted if available, else structured)."""
+        if self.llm_client.is_available and synthesized["insights"]:
+            try:
+                brief_payload = {
+                    "query": query,
+                    "agents": synthesized["agents_consulted"],
+                    "top_insights": [i["content"] for i in synthesized["insights"][:6]],
+                    "top_recommendations": [r["content"] for r in synthesized["recommendations"][:4]],
+                    "alerts": synthesized["alerts"][:3],
+                }
+                msg = await self.llm_client.chat_with_tools(
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": "You are the Chief Intelligence Officer of FinChain. Write a crisp 2-3 sentence executive synthesis grounded strictly in the provided multi-agent findings.",
+                        },
+                        {"role": "user", "content": json.dumps(brief_payload)},
+                    ],
+                    temperature=0.2,
+                )
+                if msg.content:
+                    return msg.content.strip()
+            except Exception as exc:
+                self.logger.debug("LLM executive summary failed: %s", exc)
+
+        agents_str = ", ".join(a.replace("_", " ").title() for a in synthesized["agents_consulted"])
+        lead_insight = synthesized["insights"][0]["content"] if synthesized["insights"] else "Analysis completed."
+        lead_rec = (
+            synthesized["recommendations"][0]["content"]
+            if synthesized["recommendations"]
+            else "Review specialist insights below."
+        )
+        return (
+            f"Consulted {len(synthesized['agents_consulted'])} specialist agent(s) ({agents_str}) "
+            f"with {synthesized['confidence']:.0%} aggregate confidence. "
+            f"Key finding: {lead_insight} Priority action: {lead_rec}"
+        )
+
+    @staticmethod
+    def _text_similarity(text1: str, text2: str) -> float:
+        w1 = set(re.findall(r"\b\w+\b", text1.lower()))
+        w2 = set(re.findall(r"\b\w+\b", text2.lower()))
+        if not w1 or not w2:
             return 0.0
-            
-        intersection = words1.intersection(words2)
-        union = words1.union(words2)
-        
-        return len(intersection) / len(union)
-    
-    def _calculate_relevance(self, text: str, query: str) -> float:
-        """
-        Calculate relevance of a text to the original query.
-        
-        Args:
-            text: Text to evaluate
-            query: Original query
-            
-        Returns:
-            Relevance score between 0 and 1
-        """
-        # Simple word overlap with query
-        query_words = set(re.findall(r'\b\w+\b', query.lower()))
-        text_words = set(re.findall(r'\b\w+\b', text.lower()))
-        
-        if not query_words or not text_words:
-            return 0.5  # Default middle relevance
-            
-        # Count matches
-        matches = len(query_words.intersection(text_words))
-        
-        # Calculate base relevance score
-        if len(query_words) > 0:
-            relevance = matches / len(query_words)
-        else:
-            relevance = 0.5
-            
-        return relevance
-    
-    def get_registered_agents(self) -> List[str]:
-        """
-        Return a list of all registered agent names.
-        
-        Returns:
-            A list of agent names
-        """
-        return list(self.agents.keys())
-    
+        return len(w1 & w2) / len(w1 | w2)
+
+    @staticmethod
+    def _calculate_relevance(text: str, query: str) -> float:
+        qw = set(re.findall(r"\b\w+\b", query.lower()))
+        tw = set(re.findall(r"\b\w+\b", text.lower()))
+        if not qw or not tw:
+            return 0.5
+        return len(qw & tw) / len(qw)
+
     def health_check(self) -> Dict[str, Any]:
-        """
-        Perform a health check on all registered agents.
-        
-        Returns:
-            A dictionary with health status information for the orchestrator and all agents
-        """
-        results = {
+        """Return health status of the orchestrator and all registered agents."""
+        return {
             "orchestrator": {
                 "status": "healthy",
+                "orchestrator_id": self.orchestrator_id,
                 "agent_count": len(self.agents),
-                "address": self.uagent.address
+                "mode": "llm_agentic" if self.llm_client.is_available else "tool_autonomous",
+                "llm": self.llm_client.provider_info(),
             },
-            "agents": {}
+            "agents": {name: agent.health_check() for name, agent in self.agents.items()},
         }
-        
-        for agent_name, agent in self.agents.items():
-            results["agents"][agent_name] = agent.health_check()
-            
-        return results
-    
-    def run(self, host: str = "127.0.0.1", port: int = 8000):
-        """
-        Run the orchestrator service.
-        
-        Args:
-            host: Host address
-            port: Port number
-        """
-        self.logger.info(f"Starting FinChain Orchestrator on {host}:{port}")
-        self.uagent.run(host=host, port=port)

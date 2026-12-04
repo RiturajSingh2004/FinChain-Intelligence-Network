@@ -1,324 +1,359 @@
 """
-CryptoEconomics Agent Implementation
+CryptoEconomics Agent - Autonomous tokenomics & live DeFi protocol economics agent.
 """
 
-import logging
-from typing import Dict, List, Any, Optional
-from fin.base_agent import BaseAgent
-import json
+from __future__ import annotations
+
+import asyncio
 import math
+from typing import Any, Dict, List, Optional
+
+from fin.base_agent import BaseAgent
+from fin.data_integration import DataIntegrationManager
+from fin.llm import LLMClient
+
+COIN_ALIASES = {
+    "btc": "bitcoin",
+    "bitcoin": "bitcoin",
+    "eth": "ethereum",
+    "ethereum": "ethereum",
+    "sol": "solana",
+    "solana": "solana",
+    "avax": "avalanche-2",
+    "avalanche": "avalanche-2",
+    "link": "chainlink",
+    "chainlink": "chainlink",
+    "uni": "uniswap",
+    "aave": "aave",
+    "arb": "arbitrum",
+}
+
+PROTOCOL_SLUGS = ["uniswap", "aave", "lido", "curve", "compound", "makerdao", "eigenlayer", "balancer"]
 
 
 class CryptoEconomics(BaseAgent):
     """
-    The CryptoEconomics agent is responsible for:
-    1. Modeling tokenomics and providing insights on token valuation
-    2. Analyzing yield farming opportunities and DeFi protocols
-    3. Evaluating the economic sustainability of blockchain projects
+    Autonomous agent specializing in:
+    1. Live DeFi protocol TVL & chain distribution analytics (via DeFiLlama)
+    2. Live crypto market cap, price, and volume tracking (via CoinGecko)
+    3. Quantitative tokenomics sustainability, inflation/burn & FDV modeling
+    4. Risk-adjusted DeFi yield strategy evaluation
     """
-    
-    def __init__(self, config: Optional[Dict[str, Any]] = None):
-        """
-        Initialize the CryptoEconomics agent.
-        
-        Args:
-            config: Optional configuration parameters
-        """
-        name = "crypto_economics"
-        description = "Models tokenomics and provides insights on token valuation and DeFi protocols"
-        super().__init__(name, description, config)
-        self.token_models = {}
-        self.defi_protocols = {}
-        self.economic_indicators = {}
-        
-    def _initialize_agent(self):
-        """Set up the agent with crypto economics models and data."""
+
+    def __init__(
+        self,
+        config: Optional[Dict[str, Any]] = None,
+        name: str = "crypto_economics",
+        description: str = "Models tokenomics and analyzes live DeFi protocols, TVL, and crypto market economics",
+        seed: Optional[str] = None,
+        data_manager: Optional[DataIntegrationManager] = None,
+        llm_client: Optional[LLMClient] = None,
+    ):
+        if isinstance(config, str):
+            name = config
+            config = None
+
+        self.token_models: Dict[str, Any] = {}
+        self.defi_protocols: Dict[str, Dict[str, Any]] = {}
+        self.economic_indicators: Dict[str, Any] = {}
+
+        super().__init__(
+            name=name,
+            description=description,
+            config=config,
+            data_manager=data_manager or DataIntegrationManager(),
+            llm_client=llm_client,
+            seed=seed,
+        )
+
+    def _initialize_agent(self) -> None:
         super()._initialize_agent()
-        # In a real implementation, this would initialize economic models and APIs
-        self.logger.info("Initializing tokenomics models and DeFi protocol tracking")
-        
-        # Initialize sample DeFi protocol data for demo purposes
-        self._initialize_sample_defi_data()
-        
-    def _initialize_sample_defi_data(self):
-        """Initialize sample DeFi protocol data for demo purposes."""
         self.defi_protocols = {
-            "uniswap": {
-                "tvl": 3_800_000_000,  # Total Value Locked in USD
-                "daily_volume": 1_200_000_000,
-                "fee_structure": {"swap_fee": 0.003, "lp_share": 0.0025},
-                "sustainable_score": 0.85,
+            "uniswap": {"tvl": 5_400_000_000, "sustainable_score": 0.86, "category": "Dexes"},
+            "aave": {"tvl": 12_500_000_000, "sustainable_score": 0.85, "category": "Lending"},
+            "curve": {"tvl": 2_100_000_000, "sustainable_score": 0.78, "category": "Dexes"},
+            "compound": {"tvl": 2_300_000_000, "sustainable_score": 0.80, "category": "Lending"},
+            "lido": {"tvl": 24_000_000_000, "sustainable_score": 0.84, "category": "Liquid Staking"},
+        }
+        self._register_tools()
+
+    def _register_tools(self) -> None:
+        self.register_tool(
+            name="get_defi_protocol_metrics",
+            description="Fetch live TVL, category, and top chain breakdown for a DeFi protocol from DeFiLlama.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "protocol": {"type": "string", "description": "Protocol slug (e.g., aave, uniswap, lido, curve)"}
+                },
+                "required": ["protocol"],
             },
-            "aave": {
-                "tvl": 5_600_000_000,
-                "total_borrowed": 2_100_000_000,
-                "utilization_rate": 0.375,
-                "sustainable_score": 0.82,
+            func=self.data_manager.defi_data.get_protocol_metrics,
+            tags=["defi", "tvl"],
+        )
+        self.register_tool(
+            name="get_top_defi_protocols",
+            description="Fetch the top DeFi protocols globally ranked by live Total Value Locked (TVL).",
+            parameters={
+                "type": "object",
+                "properties": {"limit": {"type": "integer", "default": 6}},
             },
-            "curve": {
-                "tvl": 4_200_000_000,
-                "daily_volume": 950_000_000,
-                "fee_structure": {"swap_fee": 0.0004, "admin_fee": 0.00005},
-                "sustainable_score": 0.79,
+            func=self.data_manager.defi_data.get_top_protocols,
+            tags=["defi", "tvl"],
+        )
+        self.register_tool(
+            name="get_crypto_price",
+            description="Fetch live USD price, market cap, 24h volume, and 24h price change for a cryptocurrency via CoinGecko.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "coin_id": {"type": "string", "description": "CoinGecko coin ID (e.g., bitcoin, ethereum, solana)"}
+                },
+                "required": ["coin_id"],
+            },
+            func=self.data_manager.financial_data.get_crypto_price,
+            tags=["crypto", "market"],
+        )
+        self.register_tool(
+            name="evaluate_token_model",
+            description="Quantitatively evaluate a tokenomic model (inflation, burn rate, sustainability score, time to max supply).",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "max_supply": {"type": "number"},
+                    "initial_supply": {"type": "number"},
+                    "emission_rate": {"type": "number"},
+                    "utility_score": {"type": "number"},
+                    "burn_rate": {"type": "number"},
+                },
+            },
+            func=self._evaluate_token_model_tool,
+            tags=["tokenomics"],
+        )
+        self.register_tool(
+            name="analyze_defi_opportunity",
+            description="Assess risk-adjusted yield, impermanent loss, and sustainability for a DeFi strategy (liquidity, lending, farming, staking).",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "protocol": {"type": "string"},
+                    "strategy": {"type": "string", "enum": ["liquidity", "lending", "farming", "staking"]},
+                },
+                "required": ["protocol", "strategy"],
+            },
+            func=self.analyze_defi_opportunity,
+            tags=["defi", "yield"],
+        )
+
+    def _evaluate_token_model_tool(
+        self,
+        max_supply: float = 1_000_000_000,
+        initial_supply: float = 250_000_000,
+        emission_rate: float = 25_000_000,
+        utility_score: float = 0.65,
+        burn_rate: float = 0.02,
+    ) -> Dict[str, Any]:
+        return self.evaluate_token_model(
+            {
+                "max_supply": max_supply,
+                "initial_supply": initial_supply,
+                "emission_rate": emission_rate,
+                "utility_score": utility_score,
+                "burn_rate": burn_rate,
             }
-        }
-        
-    def process_query(self, query: str) -> Dict[str, Any]:
-        """
-        Process a crypto economics-related query.
-        
-        Args:
-            query: The user's query string
-            
-        Returns:
-            A dictionary containing insights and recommendations
-        """
-        self.logger.info(f"Processing crypto economics query: {query}")
-        
-        # Here we'd use NLP to parse the query and determine the specific crypto economics analysis needed
-        # For now, we'll use a simplified approach
-        
+        )
+
+    async def _autonomous_execute(self, query: str, context: Dict[str, Any]) -> Dict[str, Any]:
+        """Plan and execute live DeFi/crypto-economics tools based on query."""
         query_lower = query.lower()
-        response = {
-            "insights": [],
-            "recommendations": [],
-            "models": [],
-            "confidence": 0.0
-        }
-        
-        # Check if query is about tokenomics
-        if any(term in query_lower for term in ["tokenomics", "token model", "token valuation", "token economics"]):
-            self._analyze_tokenomics(query, response)
-            
-        # Check if query is about DeFi protocols
-        if any(term in query_lower for term in ["defi", "yield", "farming", "liquidity", "amm", "lending"]):
-            self._analyze_defi_protocols(query, response)
-            
-        # Check if query is about economic sustainability
-        if any(term in query_lower for term in ["sustainability", "sustainable", "long-term", "economics", "viability"]):
-            self._analyze_economic_sustainability(query, response)
-            
-        # Set confidence based on how well we could answer the query
-        response["confidence"] = min(0.9, 0.3 + 0.2 * len(response["insights"]) + 0.1 * len(response["recommendations"]))
-        
-        return response
-    
-    def _analyze_tokenomics(self, query: str, response: Dict[str, Any]):
-        """
-        Analyze tokenomics based on the query.
-        
-        Args:
-            query: The user's query
-            response: The response dictionary to update
-        """
-        # In a real implementation, this would use economic models to analyze token designs
-        
-        response["insights"].append("The token follows a deflationary model with a 0.5% burn on each transaction")
-        response["insights"].append("Current token velocity suggests high trading activity but limited utility adoption")
-        response["insights"].append("Supply distribution shows 15% concentration in top 10 wallets, which is moderate centralization")
-        
-        response["recommendations"].append("Consider implementing token utility beyond governance to drive sustainable value")
-        response["recommendations"].append("The emission schedule should be adjusted to reduce early selling pressure")
-        
-        response["models"].append({
-            "type": "token_valuation",
-            "metric": "token_velocity",
-            "value": 4.8,
-            "interpretation": "High turnover rate indicating speculative trading dominates utility usage"
-        })
-        
-    def _analyze_defi_protocols(self, query: str, response: Dict[str, Any]):
-        """
-        Analyze DeFi protocols based on the query.
-        
-        Args:
-            query: The user's query
-            response: The response dictionary to update
-        """
-        # In a real implementation, this would analyze DeFi protocols based on on-chain data
-        
-        # Extract protocol names mentioned in the query
-        protocols = []
-        for protocol in self.defi_protocols.keys():
-            if protocol in query_lower:
-                protocols.append(protocol)
-        
-        # If no specific protocol was mentioned, provide general insights
-        if not protocols:
-            response["insights"].append("Current DeFi TVL across major protocols shows a 5% increase over the past week")
-            response["insights"].append("Liquidity mining incentives have declined by 30% in the last quarter")
-            response["insights"].append("Average yield on stablecoin pairs has decreased to 2-4% APY")
-            
-            response["recommendations"].append("Focus on protocols with sustainable fee models rather than high emission incentives")
-            response["recommendations"].append("Consider diversifying across lending and AMM protocols to balance risk")
+        insights: List[str] = []
+        recommendations: List[str] = []
+        models: List[Dict[str, Any]] = []
+        reasoning_steps: List[str] = []
+        defi_tvl_chart_data: Dict[str, float] = {}
+
+        # Identify mentioned protocols & coins
+        mentioned_protocols = [p for p in PROTOCOL_SLUGS if p in query_lower]
+        mentioned_coins = list(
+            dict.fromkeys(cid for alias, cid in COIN_ALIASES.items() if alias in query_lower.split() or alias in query_lower)
+        )
+
+        tasks = []
+        if mentioned_protocols:
+            for proto in mentioned_protocols[:3]:
+                reasoning_steps.append(f"Fetching live DeFiLlama metrics for `{proto}`.")
+                tasks.append(self.call_tool("get_defi_protocol_metrics", protocol=proto))
         else:
-            # Provide insights for specific protocols
-            for protocol in protocols:
-                protocol_data = self.defi_protocols.get(protocol, {})
-                if protocol_data:
-                    if protocol == "uniswap":
-                        response["insights"].append(f"Uniswap currently has ${protocol_data['tvl'] / 1e9:.2f}B TVL with ${protocol_data['daily_volume'] / 1e9:.2f}B daily volume")
-                        response["insights"].append(f"Fee generation of approximately ${protocol_data['daily_volume'] * protocol_data['fee_structure']['swap_fee'] / 1e6:.2f}M daily")
-                        response["recommendations"].append("Consider providing liquidity in stable pairs for lower risk with current market volatility")
-                    
-                    elif protocol == "aave":
-                        utilization = protocol_data['total_borrowed'] / protocol_data['tvl']
-                        response["insights"].append(f"Aave has a utilization rate of {utilization:.2%}, indicating moderate capital efficiency")
-                        response["insights"].append(f"Current TVL of ${protocol_data['tvl'] / 1e9:.2f}B with ${protocol_data['total_borrowed'] / 1e9:.2f}B borrowed")
-                        response["recommendations"].append("Monitor interest rates closely as they tend to spike when utilization exceeds 80%")
-                    
-                    elif protocol == "curve":
-                        response["insights"].append(f"Curve generates approximately ${protocol_data['daily_volume'] * protocol_data['fee_structure']['swap_fee'] / 1e6:.2f}M in daily fees")
-                        response["insights"].append(f"The protocol captures ${protocol_data['daily_volume'] * protocol_data['fee_structure']['admin_fee'] / 1e6:.2f}M daily for token holders")
-                        response["recommendations"].append("Curve offers lower-risk, stable yield for conservative positions in the current market")
-        
-    def _analyze_economic_sustainability(self, query: str, response: Dict[str, Any]):
-        """
-        Analyze economic sustainability based on the query.
-        
-        Args:
-            query: The user's query
-            response: The response dictionary to update
-        """
-        # In a real implementation, this would analyze economic sustainability using models
-        
-        response["insights"].append("Sustainable token economies require revenue mechanisms that don't rely solely on new entrants")
-        response["insights"].append("Projects with fee-sharing models show 30% higher longevity than pure inflationary models")
-        response["insights"].append("Current ratio of protocol revenue to token market cap averages 0.05 across top projects")
-        
-        response["recommendations"].append("Evaluate projects based on PE-like ratios (market cap to revenue) for fundamental valuation")
-        response["recommendations"].append("Prioritize protocols with proven revenue models that don't rely primarily on token emissions")
-        
-        response["models"].append({
-            "type": "sustainability_metric",
-            "metric": "revenue_to_marketcap",
-            "value": 0.05,
-            "interpretation": "Average ratio across DeFi is low compared to traditional finance, indicating potential overvaluation"
-        })
-        
+            reasoning_steps.append("Fetching top global DeFi protocols by live TVL from DeFiLlama.")
+            tasks.append(self.call_tool("get_top_defi_protocols", limit=6))
+
+        for coin in (mentioned_coins[:2] if mentioned_coins else ["ethereum"]):
+            reasoning_steps.append(f"Fetching live CoinGecko market metrics for `{coin}`.")
+            tasks.append(self.call_tool("get_crypto_price", coin_id=coin))
+
+        if any(t in query_lower for t in ("tokenomics", "token", "inflation", "supply", "emission", "valuation")):
+            reasoning_steps.append("Running quantitative tokenomics sustainability model.")
+            tasks.append(self.call_tool("evaluate_token_model"))
+
+        records = await asyncio.gather(*tasks)
+
+        for rec in records:
+            if not rec.success:
+                continue
+            res = rec.result
+            if rec.tool_name == "get_defi_protocol_metrics" and isinstance(res, dict) and not res.get("error"):
+                tvl_b = res["tvl_usd"] / 1e9
+                defi_tvl_chart_data[res["protocol"]] = round(tvl_b, 2)
+                chains = ", ".join(res.get("chains", [])[:4]) or "Multi-chain"
+                src = "live" if res.get("source") == "defillama_live" else "cached"
+                insights.append(
+                    f"{res['protocol']} ({res.get('category', 'DeFi')}, {src}) holds ${tvl_b:.2f}B TVL across {chains}."
+                )
+                recommendations.append(
+                    f"Evaluate {res['protocol']}'s organic protocol fee capture relative to token emissions before committing liquidity."
+                )
+
+            elif rec.tool_name == "get_top_defi_protocols" and isinstance(res, list) and res:
+                top_names = []
+                for p in res[:5]:
+                    tvl_b = p["tvl_usd"] / 1e9
+                    defi_tvl_chart_data[p["name"]] = round(tvl_b, 2)
+                    top_names.append(f"{p['name']} (${tvl_b:.2f}B)")
+                insights.append(f"Top DeFi protocols by TVL: {', '.join(top_names)}.")
+                recommendations.append(
+                    "Prioritize real-yield protocols with durable TVL and fee-sharing over high-inflation liquidity mining."
+                )
+
+            elif rec.tool_name == "get_crypto_price" and isinstance(res, dict) and res.get("price_usd"):
+                mcap_b = (res.get("market_cap_usd") or 0) / 1e9
+                chg = res.get("price_change_24h_percent", 0.0)
+                insights.append(
+                    f"{res['id'].title()} live price: ${res['price_usd']:,.2f} (24h: {chg:+.2f}%, Market Cap: ${mcap_b:.1f}B)."
+                )
+
+            elif rec.tool_name == "evaluate_token_model" and isinstance(res, dict):
+                insights.append(
+                    f"Baseline tokenomics model: sustainability score {res['sustainability_score']:.2f}/1.00, annual inflation {res['annual_inflation']}, deflationary={res['is_deflationary']}."
+                )
+                models.append({"type": "tokenomics_sustainability", **res})
+                recommendations.extend(res.get("recommendations", []))
+
+        if any(t in query_lower for t in ("yield", "farming", "staking", "liquidity", "lending")):
+            target_proto = mentioned_protocols[0] if mentioned_protocols else "aave"
+            strategy = "lending" if "lend" in query_lower else "farming" if "farm" in query_lower else "liquidity"
+            opp = self.analyze_defi_opportunity(target_proto, strategy)
+            if not opp.get("error"):
+                insights.append(
+                    f"DeFi {strategy} assessment on {opp['protocol'].title()}: est. APY {opp['estimated_annual_yield']}, risk score {opp['risk_score']:.2f}, sustainability {opp['sustainability_score']:.2f}."
+                )
+                recommendations.extend(opp.get("recommendations", []))
+
+        confidence = min(0.92, 0.45 + 0.12 * len(insights) + 0.08 * len(records))
+        return {
+            "insights": insights,
+            "recommendations": list(dict.fromkeys(recommendations)),
+            "models": models,
+            "defi_tvl_data": defi_tvl_chart_data,
+            "confidence": round(confidence, 2),
+            "mode": "tool_autonomous",
+            "tool_calls": [r.to_dict() for r in records],
+            "reasoning_steps": reasoning_steps,
+        }
+
     def get_capabilities(self) -> List[str]:
-        """
-        Return a list of the agent's capabilities.
-        
-        Returns:
-            A list of capability descriptions
-        """
         return [
-            "Model tokenomics and provide insights on token valuation",
-            "Analyze yield farming opportunities and DeFi protocols",
-            "Evaluate the economic sustainability of blockchain projects",
-            "Compare token economic models across different projects",
-            "Project token emission schedules and economic impacts",
-            "Calculate potential yields and risks for DeFi strategies"
+            "Fetch live DeFi protocol TVL and chain breakdowns via DeFiLlama",
+            "Track live cryptocurrency prices, market caps, and 24h momentum via CoinGecko",
+            "Model tokenomics sustainability, inflation schedules, and burn mechanics",
+            "Evaluate risk-adjusted DeFi yield farming, lending, and liquidity strategies",
         ]
-    
+
     def evaluate_token_model(self, token_details: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        Evaluate a token economic model.
-        
-        Args:
-            token_details: Dictionary with token details including
-                           supply, emission schedule, utility functions, etc.
-            
-        Returns:
-            A dictionary containing evaluation results
-        """
-        # In a real implementation, this would perform actual economic modeling
-        
-        # Extract required parameters with defaults if not provided
-        max_supply = token_details.get('max_supply', math.inf)
-        initial_supply = token_details.get('initial_supply', 0)
-        emission_rate = token_details.get('emission_rate', 0)
-        utility_score = token_details.get('utility_score', 0)
-        burn_rate = token_details.get('burn_rate', 0)
-        
-        # Calculate some basic metrics
-        inflation_rate = emission_rate / initial_supply if initial_supply > 0 else 0
-        deflationary = burn_rate > inflation_rate
-        
-        # Some primitive valuation metrics - in real implementation this would be much more sophisticated
-        sustainability_score = 0.3
+        """Quantitatively evaluate a token economic model."""
+        max_supply = token_details.get("max_supply", math.inf)
+        initial_supply = token_details.get("initial_supply", 0)
+        emission_rate = token_details.get("emission_rate", 0)
+        utility_score = float(token_details.get("utility_score", 0))
+        burn_rate = float(token_details.get("burn_rate", 0))
+
+        inflation_rate = emission_rate / initial_supply if initial_supply > 0 else 0.0
+        net_inflation = inflation_rate - burn_rate
+        deflationary = net_inflation < 0
+
+        sustainability_score = 0.30
         if max_supply < math.inf:
-            sustainability_score += 0.2
+            sustainability_score += 0.20
         if utility_score > 0:
-            sustainability_score += utility_score * 0.3
+            sustainability_score += min(1.0, utility_score) * 0.30
         if deflationary:
-            sustainability_score += 0.2
-            
-        sustainability_score = min(sustainability_score, 1.0)
-        
+            sustainability_score += 0.20
+        elif inflation_rate < 0.05:
+            sustainability_score += 0.10
+
+        sustainability_score = round(min(1.0, sustainability_score), 2)
+        if max_supply == math.inf:
+            time_to_max = "infinity"
+        elif emission_rate > 0:
+            time_to_max = f"{max(0.0, (max_supply - initial_supply) / emission_rate):.1f} years"
+        else:
+            time_to_max = "no emission"
+
         return {
             "sustainability_score": sustainability_score,
             "is_deflationary": deflationary,
             "annual_inflation": f"{inflation_rate:.2%}",
-            "time_to_max_supply": "infinity" if max_supply == math.inf else f"{(max_supply - initial_supply) / emission_rate:.1f} years" if emission_rate > 0 else "no emission",
+            "net_inflation": f"{net_inflation:.2%}",
+            "time_to_max_supply": time_to_max,
             "recommendations": [
-                "Increase token utility to drive demand" if utility_score < 0.5 else "Token has good utility mechanisms",
-                "Consider implementing burn mechanisms" if not deflationary else "Deflationary model is positive for long-term value",
-                "Reduce emission rate to limit inflation" if inflation_rate > 0.2 else "Emission rate is sustainable"
-            ]
+                "Increase token utility beyond governance to drive organic demand"
+                if utility_score < 0.5
+                else "Token exhibits solid utility-driven demand mechanics",
+                "Consider fee-burn or buyback mechanisms to offset emissions"
+                if not deflationary
+                else "Deflationary net supply supports long-term value accrual",
+                "Reduce emission rate to curb unlock dilution pressure"
+                if inflation_rate > 0.15
+                else "Emission schedule is within sustainable bounds",
+            ],
         }
-    
+
     def analyze_defi_opportunity(self, protocol: str, strategy: str) -> Dict[str, Any]:
-        """
-        Analyze a specific DeFi opportunity.
-        
-        Args:
-            protocol: The DeFi protocol name
-            strategy: The strategy type (e.g., "liquidity", "lending", "farming")
-            
-        Returns:
-            A dictionary containing analysis results
-        """
-        protocol_data = self.defi_protocols.get(protocol.lower(), {})
+        """Evaluate a specific DeFi protocol strategy."""
+        proto_key = protocol.lower()
+        protocol_data = self.defi_protocols.get(proto_key)
         if not protocol_data:
-            return {
-                "error": f"Protocol {protocol} not found in database",
-                "recommendations": ["Focus on established protocols with proven track records and substantial TVL"]
-            }
-        
-        # In a real implementation, this would calculate actual yields and risks
-        
-        # Simple risk assessment based on strategy type and protocol sustainability
-        base_risk = 0.5
-        base_yield = 0.05
-        
-        if strategy.lower() == "liquidity":
-            risk_adjustment = 0.1
-            yield_adjustment = 0.03
-            strategy_risk = "Impermanent loss from price divergence"
-        elif strategy.lower() == "lending":
-            risk_adjustment = -0.1
-            yield_adjustment = -0.02
-            strategy_risk = "Borrower default risk, protocol insolvency"
-        elif strategy.lower() == "farming":
-            risk_adjustment = 0.2
-            yield_adjustment = 0.1
-            strategy_risk = "Token price collapse, high emissions dilution"
-        else:
-            risk_adjustment = 0
-            yield_adjustment = 0
-            strategy_risk = "Unknown strategy risks"
-            
-        risk_score = max(0.1, min(0.9, base_risk + risk_adjustment))
-        estimated_yield = max(0.01, base_yield + yield_adjustment)
-        
-        sustainability = protocol_data.get('sustainable_score', 0.5)
-        
+            live = self.data_manager.defi_data.get_protocol_metrics(proto_key)
+            if live.get("tvl_usd"):
+                protocol_data = {"tvl": live["tvl_usd"], "sustainable_score": 0.72}
+            else:
+                return {
+                    "error": f"Protocol {protocol} not found in database",
+                    "recommendations": ["Focus on established audited protocols with substantial TVL"],
+                }
+
+        strategy_map = {
+            "liquidity": (0.10, 0.035, "Impermanent loss from asset price divergence"),
+            "lending": (-0.10, -0.01, "Borrower bad debt and utilization rate spikes"),
+            "farming": (0.20, 0.09, "Reward token price decay and high emission dilution"),
+            "staking": (-0.15, -0.005, "Validator slashing and unbonding lockup risk"),
+        }
+        risk_adj, yield_adj, strategy_risk = strategy_map.get(
+            strategy.lower(), (0.0, 0.0, "General smart contract and market volatility risk")
+        )
+        risk_score = round(max(0.1, min(0.9, 0.5 + risk_adj)), 2)
+        estimated_yield = round(max(0.01, 0.05 + yield_adj), 4)
+        sustainability = float(protocol_data.get("sustainable_score", 0.7))
+
         return {
             "protocol": protocol,
             "strategy": strategy,
             "estimated_annual_yield": f"{estimated_yield:.2%}",
             "risk_score": risk_score,
-            "risk_factors": [
-                strategy_risk,
-                "Smart contract vulnerabilities",
-                "Regulatory uncertainty"
-            ],
+            "risk_factors": [strategy_risk, "Smart contract vulnerabilities", "Regulatory uncertainty"],
             "sustainability_score": sustainability,
             "recommendations": [
-                f"Consider {'increasing' if risk_score < 0.4 else 'decreasing'} allocation based on your risk profile",
-                f"Protocol sustainability is {'good' if sustainability > 0.7 else 'moderate' if sustainability > 0.4 else 'concerning'}",
-                f"Expected yield may {'not compensate' if estimated_yield / risk_score < 0.1 else 'adequately compensate'} for the risk"
-            ]
-        } 
+                f"Consider {'increasing' if risk_score < 0.4 else 'sizing conservatively'} allocation based on risk tolerance",
+                f"Protocol sustainability is {'strong' if sustainability > 0.75 else 'moderate'} ({sustainability:.2f}/1.00)",
+                f"Expected yield {'adequately compensates' if estimated_yield / risk_score >= 0.1 else 'may not fully compensate'} for strategy risk",
+            ],
+        }

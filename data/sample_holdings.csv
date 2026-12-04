@@ -1,0 +1,8 @@
+symbol,asset_class,value_usd
+AAPL,stocks,18000
+MSFT,stocks,14000
+BTC,crypto,9500
+ETH,crypto,4500
+AGG,bonds,8000
+GLD,commodities,4000
+VNQ,real_estate,2000

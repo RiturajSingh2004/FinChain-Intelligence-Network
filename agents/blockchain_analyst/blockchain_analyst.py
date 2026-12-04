@@ -1,252 +1,269 @@
 """
-BlockchainAnalyst Agent Implementation with uAgents Framework Integration
+BlockchainAnalyst Agent - Autonomous on-chain analytics & smart contract risk agent.
 """
 
-import logging
-from typing import Dict, List, Any, Optional
-import json
+from __future__ import annotations
+
+import asyncio
+import re
+from typing import Any, Dict, List, Optional
 
 from fin.base_agent import BaseAgent
-from uagents import Model
+from fin.data_integration import DataIntegrationManager
+from fin.llm import LLMClient
 
-
-class BlockchainTransactionRequest(Model):
-    """Model for blockchain transaction analysis requests."""
-    address: str
-    network: str = "ethereum"
-
-
-class BlockchainContractRequest(Model):
-    """Model for smart contract analysis requests."""
-    contract_address: str
-    network: str = "ethereum"
+ETH_ADDRESS_RE = re.compile(r"\b0x[a-fA-F0-9]{40}\b")
 
 
 class BlockchainAnalyst(BaseAgent):
     """
-    The BlockchainAnalyst agent is responsible for:
-    1. Monitoring blockchain transactions across multiple networks
-    2. Analyzing smart contract activity and identifying potential risks
-    3. Providing real-time alerts on suspicious transactions or market anomalies
-    
-    Now integrated with Fetch.ai uAgents framework.
+    Autonomous agent specializing in:
+    1. Live blockchain network monitoring (Ethereum gas/blocks, Solana slot/epoch)
+    2. On-chain address inspection & monitoring
+    3. Smart contract bytecode risk heuristics & security evaluation
+    4. Transaction anomaly screening
     """
-    
-    def __init__(self, name: str = "blockchain_analyst", 
-                 description: str = "Monitors blockchain transactions and analyzes smart contracts",
-                 seed: Optional[str] = None, 
-                 config: Optional[Dict[str, Any]] = None):
-        """
-        Initialize the BlockchainAnalyst agent.
-        
-        Args:
-            name: The name of the agent
-            description: A brief description of the agent's capabilities
-            seed: Optional seed phrase for the uAgent
-            config: Optional configuration parameters
-        """
-        super().__init__(name, description, seed, config)
-        self.supported_networks = self.config.get("supported_networks", 
-                                                 ["ethereum", "solana", "avalanche", "polygon"])
-        self.transaction_cache = {}
-        self.alert_thresholds = self.config.get("alert_thresholds", {
-            "large_transaction": 1000,  # ETH/SOL amount that would trigger a large transaction alert
-            "suspicious_pattern": 0.85,  # Threshold for suspicious pattern detection
-            "contract_risk": 0.7,       # Threshold for smart contract risk assessment
-        })
-        
-        # Register additional message handlers for specific blockchain requests
-        @self.protocol.on_message(model=BlockchainTransactionRequest)
-        async def handle_transaction_request(ctx, sender, msg):
-            self.logger.info(f"Received transaction analysis request from {sender}: {msg.address}")
-            
-            # Process the transaction analysis
-            result = self.monitor_address(msg.address, msg.network)
-            
-            # Send response back
-            await ctx.send(sender, {
-                "status": "completed",
-                "result": result,
-                "address": msg.address,
-                "network": msg.network
-            })
-            
-        @self.protocol.on_message(model=BlockchainContractRequest)
-        async def handle_contract_request(ctx, sender, msg):
-            self.logger.info(f"Received contract analysis request from {sender}: {msg.contract_address}")
-            
-            # Process the contract analysis
-            result = self.analyze_contract(msg.contract_address, msg.network)
-            
-            # Send response back
-            await ctx.send(sender, {
-                "status": "completed",
-                "result": result,
-                "contract_address": msg.contract_address,
-                "network": msg.network
-            })
-    
-    def process_query(self, query: str) -> Dict[str, Any]:
-        """
-        Process a blockchain-related query.
-        
-        Args:
-            query: The user's query string
-            
-        Returns:
-            A dictionary containing insights and recommendations
-        """
-        self.logger.info(f"Processing blockchain query: {query}")
-        
-        # Here we'd use NLP to parse the query and determine the specific blockchain analysis needed
-        # For now, we'll use a simplified approach
-        
+
+    def __init__(
+        self,
+        config: Optional[Dict[str, Any]] = None,
+        name: str = "blockchain_analyst",
+        description: str = "Monitors live blockchain networks, inspects addresses, and analyzes smart contract risks",
+        seed: Optional[str] = None,
+        data_manager: Optional[DataIntegrationManager] = None,
+        llm_client: Optional[LLMClient] = None,
+    ):
+        # Support legacy positional call BlockchainAnalyst("name", "desc")
+        if isinstance(config, str):
+            name = config
+            config = None
+
+        self.supported_networks: List[str] = []
+        self.transaction_cache: Dict[str, Any] = {}
+        self.monitored_addresses: Dict[str, Dict[str, Any]] = {}
+        self.alert_thresholds: Dict[str, Any] = {}
+
+        super().__init__(
+            name=name,
+            description=description,
+            config=config,
+            data_manager=data_manager or DataIntegrationManager(),
+            llm_client=llm_client,
+            seed=seed,
+        )
+
+    def _initialize_agent(self) -> None:
+        super()._initialize_agent()
+        self.supported_networks = self.config.get(
+            "supported_networks", ["ethereum", "solana", "avalanche", "polygon", "bitcoin"]
+        )
+        self.alert_thresholds = self.config.get(
+            "alert_thresholds",
+            {
+                "large_transaction": 1000,
+                "suspicious_pattern": 0.85,
+                "contract_risk": 0.7,
+            },
+        )
+        self._register_tools()
+
+    def _register_tools(self) -> None:
+        self.register_tool(
+            name="get_network_status",
+            description="Fetch live blockchain network telemetry (latest block height, gas price in gwei, congestion level, or Solana epoch/slot).",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "network": {
+                        "type": "string",
+                        "description": "Blockchain network name (ethereum, solana, polygon, avalanche, bitcoin).",
+                        "default": "ethereum",
+                    }
+                },
+            },
+            func=self.data_manager.blockchain_data.get_network_status,
+            tags=["blockchain", "telemetry"],
+        )
+        self.register_tool(
+            name="inspect_address",
+            description="Inspect an on-chain Ethereum address to retrieve its ETH balance and determine whether it is an EOA or smart contract.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "address": {"type": "string", "description": "0x-prefixed blockchain address"},
+                    "network": {"type": "string", "default": "ethereum"},
+                },
+                "required": ["address"],
+            },
+            func=self.data_manager.blockchain_data.inspect_address,
+            tags=["blockchain", "address"],
+        )
+        self.register_tool(
+            name="analyze_contract",
+            description="Run on-chain bytecode inspection and security risk scoring for a smart contract address.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "contract_address": {"type": "string", "description": "Smart contract address"},
+                    "network": {"type": "string", "default": "ethereum"},
+                },
+                "required": ["contract_address"],
+            },
+            func=self.analyze_contract,
+            tags=["blockchain", "security"],
+        )
+        self.register_tool(
+            name="monitor_address",
+            description="Register a blockchain address for threshold and anomaly monitoring.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "address": {"type": "string", "description": "Wallet or contract address"},
+                    "network": {"type": "string", "default": "ethereum"},
+                },
+                "required": ["address"],
+            },
+            func=self.monitor_address,
+            tags=["blockchain", "monitoring"],
+        )
+
+    async def _autonomous_execute(self, query: str, context: Dict[str, Any]) -> Dict[str, Any]:
+        """Plan and execute live blockchain tools based on query intent and entities."""
         query_lower = query.lower()
-        response = {
-            "insights": [],
-            "recommendations": [],
-            "alerts": [],
-            "confidence": 0.0
-        }
-        
-        # Check if query is about transaction monitoring
-        if any(term in query_lower for term in ["transaction", "transfer", "wallet", "address"]):
-            self._analyze_transactions(query, response)
-            
-        # Check if query is about smart contract analysis
-        if any(term in query_lower for term in ["smart contract", "contract", "code", "audit"]):
-            self._analyze_smart_contracts(query, response)
-            
-        # Check if query is about market anomalies
-        if any(term in query_lower for term in ["anomaly", "suspicious", "unusual", "fraud"]):
-            self._detect_anomalies(query, response)
-            
-        # Set confidence based on how well we could answer the query
-        response["confidence"] = min(0.9, 0.3 + 0.2 * len(response["insights"]) + 0.1 * len(response["recommendations"]))
-        
-        return response
-    
-    def _analyze_transactions(self, query: str, response: Dict[str, Any]):
-        """
-        Analyze blockchain transactions based on the query.
-        
-        Args:
-            query: The user's query
-            response: The response dictionary to update
-        """
-        # In a real implementation, this would query blockchain nodes for transaction data
-        # For now, we'll provide sample insights and recommendations
-        
-        response["insights"].append("Recent transaction volume on Ethereum has increased by 15% in the last 24 hours")
-        response["insights"].append("Average gas prices are currently at 25 gwei, which is lower than the weekly average")
-        response["recommendations"].append("Consider batching transactions to reduce gas costs during this period of lower fees")
-        
-    def _analyze_smart_contracts(self, query: str, response: Dict[str, Any]):
-        """
-        Analyze smart contracts based on the query.
-        
-        Args:
-            query: The user's query
-            response: The response dictionary to update
-        """
-        # In a real implementation, this would analyze smart contract code and execution patterns
-        
-        response["insights"].append("The smart contract has passed basic security checks but has not undergone a formal audit")
-        response["insights"].append("The contract follows standard ERC-20 implementation patterns with minor modifications")
-        response["alerts"].append("Missing input validation in the transfer function could pose a security risk")
-        response["recommendations"].append("Recommend a formal security audit before significant funds are committed")
-        
-    def _detect_anomalies(self, query: str, response: Dict[str, Any]):
-        """
-        Detect anomalies in blockchain data based on the query.
-        
-        Args:
-            query: The user's query
-            response: The response dictionary to update
-        """
-        # In a real implementation, this would use ML models to detect anomalies
-        
-        response["insights"].append("No major anomalies detected in recent transaction patterns")
-        response["insights"].append("Wallet clustering analysis shows normal distribution of token holdings")
-        response["recommendations"].append("Set up automated monitoring for transactions exceeding 100 ETH to detect potential market manipulation")
-        
-    def get_capabilities(self) -> List[str]:
-        """
-        Return a list of the agent's capabilities.
-        
-        Returns:
-            A list of capability descriptions
-        """
-        return [
-            "Monitor blockchain transactions across multiple networks",
-            "Analyze smart contract code for security vulnerabilities",
-            "Detect anomalies in transaction patterns",
-            "Provide real-time alerts for suspicious activities",
-            "Track gas prices and network congestion",
-            "Assess liquidity and trading volume across exchanges"
-        ]
-    
-    def monitor_address(self, address: str, network: str = "ethereum") -> Dict[str, Any]:
-        """
-        Monitor a specific blockchain address for activity.
-        
-        Args:
-            address: The blockchain address to monitor
-            network: The blockchain network (e.g., "ethereum", "solana")
-            
-        Returns:
-            A dictionary containing monitoring results
-        """
-        # In a real implementation, this would set up monitoring for the address
-        
-        if network not in self.supported_networks:
-            return {"error": f"Unsupported network: {network}"}
-        
-        self.logger.info(f"Setting up monitoring for address {address} on {network}")
-        
+        insights: List[str] = []
+        recommendations: List[str] = []
+        alerts: List[str] = []
+        reasoning_steps: List[str] = []
+        tool_records = []
+
+        # Detect target network(s)
+        networks = [n for n in ("ethereum", "solana", "polygon", "avalanche", "bitcoin") if n in query_lower]
+        if not networks:
+            networks = ["ethereum"]
+
+        # Detect any 0x addresses in query
+        addresses = ETH_ADDRESS_RE.findall(query)
+
+        # Build parallel tool plan
+        tasks = []
+        primary_net = networks[0]
+        reasoning_steps.append(f"Selected primary network `{primary_net}` for live telemetry lookup.")
+        tasks.append(self.call_tool("get_network_status", network=primary_net))
+
+        if len(networks) > 1 and networks[1] in ("ethereum", "solana"):
+            reasoning_steps.append(f"Fetching secondary network telemetry for `{networks[1]}`.")
+            tasks.append(self.call_tool("get_network_status", network=networks[1]))
+
+        for addr in addresses[:2]:
+            reasoning_steps.append(f"Detected on-chain address `{addr}`; inspecting balance and contract risk.")
+            tasks.append(self.call_tool("inspect_address", address=addr, network="ethereum"))
+            tasks.append(self.call_tool("analyze_contract", contract_address=addr, network="ethereum"))
+
+        records = await asyncio.gather(*tasks)
+        tool_records.extend(records)
+
+        # Synthesize live telemetry
+        for rec in records:
+            if not rec.success or not isinstance(rec.result, dict):
+                continue
+            res = rec.result
+            if rec.tool_name == "get_network_status":
+                net = res.get("network", primary_net).title()
+                if res.get("network") == "ethereum":
+                    blk = res.get("latest_block")
+                    gas = res.get("gas_price_gwei")
+                    cong = res.get("congestion", "moderate")
+                    src = "live RPC" if res.get("source") == "live_rpc" else "fallback estimate"
+                    blk_txt = f"block #{blk:,}" if blk else "latest block"
+                    insights.append(
+                        f"Ethereum ({src}) is at {blk_txt} with gas at {gas} gwei ({cong} congestion)."
+                    )
+                    if isinstance(gas, (int, float)) and gas > 40:
+                        alerts.append(f"Elevated Ethereum gas ({gas} gwei); execution costs are high.")
+                        recommendations.append("Defer non-urgent transactions or route via Layer 2 rollups (Arbitrum/Base/Optimism).")
+                    else:
+                        recommendations.append("Current Ethereum gas conditions are favorable for on-chain execution and batching.")
+                elif res.get("network") == "solana" and res.get("absolute_slot"):
+                    insights.append(
+                        f"Solana live RPC is at slot {res['absolute_slot']:,} (epoch {res.get('epoch')}, block height {res.get('block_height'):,})."
+                    )
+                    recommendations.append("Use priority fees dynamically on Solana during peak DEX/NFT congestion windows.")
+
+            elif rec.tool_name == "inspect_address" and res.get("source") == "live_rpc":
+                insights.append(
+                    f"Address {res['address']} is a {res['account_type'].replace('_', ' ')} holding {res['balance_eth']} ETH (bytecode: {res['bytecode_size_bytes']} bytes)."
+                )
+
+            elif rec.tool_name == "analyze_contract":
+                score = res.get("risk_score", 0.0)
+                insights.append(
+                    f"Smart contract {res.get('contract_address')} scored {score:.2f}/1.00 risk ({res.get('vulnerability_count', 0)} flagged bytecode patterns)."
+                )
+                for w in res.get("warnings", []):
+                    alerts.append(w)
+                for r in res.get("recommendations", []):
+                    recommendations.append(r)
+
+        # Smart contract security query without explicit address
+        if any(term in query_lower for term in ("smart contract", "contract", "audit", "vulnerability", "security", "defi")):
+            if not addresses:
+                reasoning_steps.append("Applied smart contract security risk framework (no specific 0x address supplied).")
+                insights.append(
+                    "Key smart contract risk vectors in DeFi include reentrancy, flash-loan oracle manipulation, unguarded proxy upgrades, and unchecked external calls."
+                )
+                alerts.append("Unverified or non-timelocked upgradeable proxy contracts carry elevated governance takeover risk.")
+                recommendations.append("Require multi-firm formal audits, verified block-explorer source code, and >=48h timelocks on admin keys.")
+                recommendations.append("Provide a specific 0x contract address to run live on-chain bytecode and opcode inspection.")
+
+        # Anomaly / transaction monitoring query
+        if any(term in query_lower for term in ("anomaly", "suspicious", "fraud", "whale", "transaction", "wallet")):
+            reasoning_steps.append("Evaluated transaction anomaly & whale monitoring thresholds.")
+            insights.append(
+                f"Active anomaly thresholds: large-transfer alert >={self.alert_thresholds.get('large_transaction', 1000)} native units, contract risk >={self.alert_thresholds.get('contract_risk', 0.7)}."
+            )
+            recommendations.append("Enable real-time mempool and whale-wallet clustering alerts for outflows exceeding treasury thresholds.")
+
+        confidence = min(0.92, 0.45 + 0.12 * len(insights) + 0.08 * len(tool_records))
         return {
+            "insights": insights,
+            "recommendations": list(dict.fromkeys(recommendations)),
+            "alerts": list(dict.fromkeys(alerts)),
+            "confidence": round(confidence, 2),
+            "mode": "tool_autonomous",
+            "tool_calls": [r.to_dict() for r in tool_records],
+            "reasoning_steps": reasoning_steps,
+        }
+
+    def get_capabilities(self) -> List[str]:
+        return [
+            "Fetch live blockchain network telemetry (Ethereum gas/blocks, Solana slot/epoch)",
+            "Inspect on-chain addresses for balance and EOA vs smart contract classification",
+            "Analyze smart contract bytecode for upgradeable proxy and security risk patterns",
+            "Configure real-time address monitoring and anomaly thresholds",
+            "Evaluate DeFi protocol smart contract security posture",
+        ]
+
+    def monitor_address(self, address: str, network: str = "ethereum") -> Dict[str, Any]:
+        """Register an address for monitoring and inspect its live state."""
+        net = network.lower()
+        if net not in self.supported_networks:
+            return {"error": f"Unsupported network: {network}"}
+
+        inspection = self.data_manager.blockchain_data.inspect_address(address, net)
+        record = {
             "status": "monitoring",
             "address": address,
-            "network": network,
-            "alerts_configured": ["large_transactions", "suspicious_patterns"]
+            "network": net,
+            "alerts_configured": ["large_transactions", "suspicious_patterns", "contract_interactions"],
+            "thresholds": self.alert_thresholds,
+            "snapshot": inspection,
         }
-    
+        self.monitored_addresses[f"{net}:{address}"] = record
+        return record
+
     def analyze_contract(self, contract_address: str, network: str = "ethereum") -> Dict[str, Any]:
-        """
-        Analyze a smart contract for security vulnerabilities and risks.
-        
-        Args:
-            contract_address: The address of the smart contract
-            network: The blockchain network
-            
-        Returns:
-            A dictionary containing analysis results
-        """
-        # In a real implementation, this would analyze the contract code
-        
-        if network not in self.supported_networks:
+        """Analyze a smart contract for bytecode patterns and security risks."""
+        net = network.lower()
+        if net not in self.supported_networks:
             return {"error": f"Unsupported network: {network}"}
-        
-        self.logger.info(f"Analyzing contract {contract_address} on {network}")
-        
-        return {
-            "risk_score": 0.45,
-            "vulnerability_count": 0,
-            "warnings": ["High gas consumption in fallback function"],
-            "recommendations": ["Optimize storage usage to reduce gas costs"]
-        }
-
-
-# Standalone execution for running the agent as a service
-if __name__ == "__main__":
-    # Configure logging
-    logging.basicConfig(
-        level=logging.INFO,
-        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-    )
-    
-    # Create and run the agent
-    agent = BlockchainAnalyst()
-    
-    # Run the agent on localhost:8000
-    agent.run()
+        return self.data_manager.blockchain_data.analyze_smart_contract(net, contract_address)

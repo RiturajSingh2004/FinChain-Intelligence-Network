@@ -1,197 +1,115 @@
 # FinChain Intelligence Network (FIN)
 
-![Version](https://img.shields.io/badge/version-0.2.0-blue)
-![Python](https://img.shields.io/badge/python-3.9%2B-blue)
+![Version](https://img.shields.io/badge/version-0.4.0-blue)
+![Python](https://img.shields.io/badge/python-3.10%2B-blue)
+![Package Manager](https://img.shields.io/badge/managed%20by-uv-blueviolet)
 ![License](https://img.shields.io/badge/license-MIT-green)
-![uAgents](https://img.shields.io/badge/uAgents-0.6.0-orange)
-![AI](https://img.shields.io/badge/AI-Powered-brightgreen)
-![Blockchain](https://img.shields.io/badge/Blockchain-Analytics-blueviolet)
 ![Gradio](https://img.shields.io/badge/Gradio-UI-ff69b4)
-![Docker](https://img.shields.io/badge/Docker-Ready-blue)
-![DeFi](https://img.shields.io/badge/DeFi-Analytics-yellow)
-![CI/CD](https://img.shields.io/badge/CI%2FCD-GitHub_Actions-lightgrey)
 
+**An autonomous multi-agent financial intelligence, blockchain analytics, quantitative portfolio optimization, and regulatory compliance network — managed with `uv`.**
 
-<b>A system of interconnected AI agents designed to provide comprehensive financial intelligence, blockchain analytics, and ML-powered investment insights.</b>
+## Architecture
 
-## 🌟 Project Overview
+FIN coordinates five tool-using specialist agents through a supervisor orchestrator (`FinChainOrchestrator`):
 
-FinChain Intelligence Network (FIN) is an advanced multi-agent system that combines specialized AI agents to deliver comprehensive financial and blockchain intelligence. The system leverages machine learning, natural language processing, and blockchain technology to provide real-time analysis, personalized recommendations, and regulatory compliance guidance.
+1. **Supervisor Planning** — Decomposes user queries into specialist sub-tasks (using an LLM supervisor when configured, or an intent/entity router out of the box).
+2. **Parallel Agent Execution** — Dispatches sub-tasks concurrently via `asyncio.gather`. Each agent runs a genuine **ReAct tool-calling loop** (when an LLM API key is configured) or an **autonomous live-tool execution pipeline** (zero API keys required).
+3. **Cross-Agent Handoffs** — Automatically triggers follow-up specialist checks when alerts or cross-domain risks surface (e.g., smart-contract alerts triggering regulatory compliance review).
+4. **Executive Synthesis & Trace** — Combines deduplicated insights, recommendations, interactive Plotly charts, and a full tool-call execution trace.
 
-Built on Fetch.ai's uAgents framework, FIN creates a collaborative ecosystem of autonomous agents specializing in different financial and blockchain domains.
+## Specialized Agents & Live Tools
 
-## 🤖 Specialized AI Agents
+| Agent | Live & Quantitative Tools |
+|---|---|
+| **BlockchainAnalyst** | Live Ethereum & Solana JSON-RPC telemetry (block height, gas gwei, epoch/slot), live address balance & EOA/contract detection, smart-contract bytecode risk heuristics, address monitoring |
+| **CryptoEconomics** | Live DeFiLlama TVL & protocol metrics, live CoinGecko prices & market caps, quantitative tokenomics sustainability/inflation/burn modeling, DeFi yield risk scoring |
+| **FinTechNavigator** | Live CryptoCompare / NewsAPI financial headlines, fintech sector growth modeling (embedded finance, RWAs, DeFi, BNPL), ISO 20022 & stablecoin payment rail comparison, Open Banking API guidance |
+| **MLInvestmentStrategist** | Live **`yfinance`** empirical **SciPy SLSQP Markowitz** portfolio optimization, historical backtest (Sortino, max drawdown, 95% VaR), CSV holdings concentration (HHI) & multi-currency rebalancing, **scikit-learn Ridge** trend scoring |
+| **RegulatoryCompliance** | Multi-jurisdictional regulatory intelligence (US, EU MiCA/DORA/GDPR, UK FCA, SG MAS, India PMLA/DPDP/RBI/SEBI), AML/KYC/Travel Rule transaction risk scoring, ISO 27001 / PCI-DSS / NIST / RBI report generation |
 
-### BlockchainAnalyst Agent
-- Monitors blockchain transactions across multiple networks
-- Analyzes smart contract activity and identifies potential risks
-- Provides real-time alerts on suspicious transactions or market anomalies
+## Trust Layer, History & Evidence Packs
 
-### FinTech Navigator Agent
-- Tracks fintech trends, regulations, and market movements
-- Monitors financial news and interprets impact on investments
-- Assists with payment systems integration and financial API orchestration
+- **Trust Layer & Data Lineage:** Every run records exact provenance (`live_rpc`, `defillama_live`, `coingecko_live`, `yfinance_live`, `fx_live`, or `fallback`) and surfaces explicit research caveats.
+- **Persisted Research History:** Every multi-agent run is saved as an immutable SQLite record (`data/research_history.db`) viewable in the Gradio **Research History** tab.
+- **Evidence Packs:** Export any run into a self-contained HTML report + JSON audit bundle via the web UI or `--export-pack` in the CLI.
+- **CSV Holdings & Multi-Currency:** Upload a CSV (`symbol,asset_class,value_usd` — see `data/sample_holdings.csv`) and select `USD`, `INR`, `EUR`, `GBP`, `SGD`, or `JPY` to compute drift, concentration (HHI), and exact rebalancing trades.
 
-### ML Investment Strategist Agent
-- Uses machine learning to predict market trends and asset performance
-- Provides personalized investment recommendations based on risk profiles
-- Optimizes portfolio allocation using reinforcement learning algorithms
+## Quick Start with `uv`
 
-### Crypto Economics Agent
-- Models tokenomics and provides insights on token valuation
-- Analyzes yield farming opportunities and DeFi protocols
-- Evaluates the economic sustainability of blockchain projects
+### 1. Install `uv` (if not already installed)
 
-### Regulatory Compliance Agent
-- Keeps track of financial and blockchain regulations across jurisdictions
-- Flags compliance risks in proposed financial transactions
-- Generates compliance reports for different regulatory frameworks
+```bash
+# macOS / Linux
+curl -LsSf https://astral.sh/uv/install.sh | sh
 
-### FinChain Orchestrator
-- Coordinates all specialized agents
-- Interprets user queries and routes them to appropriate agents
-- Synthesizes information from multiple agents into coherent insights
-- Presents a unified interface for users to interact with the entire network
+# Windows (PowerShell)
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+```
 
-## 🖥️ Web Interface
-
-FinChain Intelligence Network includes a user-friendly web interface built with Gradio, allowing you to interact with the system through your browser. The interface provides:
-
-- A simple text input for your queries
-- Risk profile selection for investment-related queries
-- Visualizations of portfolio allocations and blockchain data
-- Detailed insights and recommendations from all relevant agents
-- Both human-readable and raw JSON responses
-
-## 🏗️ Implementation Architecture
-
-The system is built using:
-- **Fetch.ai uAgents**: Framework for creating autonomous, communicating agents
-- **LangChain/CrewAI**: Framework for orchestrating agents
-- **Blockchain Integrations**: APIs for Ethereum, Solana, and other networks
-- **ML Pipeline**: TensorFlow/PyTorch models for predictive analytics
-- **Knowledge Base**: Specialized data sources for each agent domain
-- **Web Interface**: Gradio for interactive user experience
-
-## 🚀 Getting Started
-
-### Prerequisites
-- Python 3.9+
-- Required packages (see requirements.txt)
-- Docker (optional, for containerized deployment)
-
-### Installation
+### 2. Sync the environment
 
 ```bash
 git clone https://github.com/RiturajSingh2004/FinChain-Intelligence-Network.git
 cd FinChain-Intelligence-Network
+uv sync
 ```
 
-### Deployment Options
+### 3. Optional: Enable LLM-Powered ReAct Reasoning
 
-#### 1. Using the Deployment Script
-
-The easiest way to get started is to use the provided deployment script:
+FIN works out of the box with zero API keys using its autonomous live-tool engine. To enable full LLM-driven ReAct planning, tool calling, and synthesis, copy `.env.example` to `.env` and set any OpenAI-compatible key:
 
 ```bash
-# For local deployment
-chmod +x deploy.sh
-./deploy.sh local
-
-# For Docker deployment
-./deploy.sh docker
+cp .env.example .env
+# Set OPENAI_API_KEY, GEMINI_API_KEY, GROQ_API_KEY, or LLM_BASE_URL (e.g. Ollama)
 ```
 
-#### 2. Manual Setup
-
-If you prefer to set things up manually:
+### 4. Run FIN
 
 ```bash
-# Install dependencies
-pip install -r requirements.txt
+# Single CLI query with full tool-call trace, INR currency, CSV holdings, and Evidence Pack export
+uv run fin-cli --query "Analyze Aave TVL, Ethereum gas, and rebalance my portfolio" --risk-profile aggressive --currency INR --holdings-csv data/sample_holdings.csv --trace --export-pack
 
-# Generate configuration file
-python config.py --generate-config config/default_config.yaml
+# Interactive CLI
+uv run fin-cli --interactive
 
-# Run the launcher to start all components
-python launcher.py
+# Launch the Gradio Web Dashboard (http://127.0.0.1:7860)
+uv run fin-web
+
+# System health check
+uv run fin-launch --mode health
+
+# Run tests and deterministic agent evaluation suite
+uv run pytest -v
+uv run python evals/run_evals.py
+
+# Docker deployment
+docker build -t finchain-intelligence-network .
+docker run -p 7860:7860 finchain-intelligence-network
 ```
 
-#### 3. Docker Deployment
-
-```bash
-# Build the Docker image
-docker build -t FinChain-Intelligence-Network .
-
-# Run the container
-docker run -p 7860:7860 FinChain-Intelligence-Network
-```
-
-Once running, open your browser and navigate to `http://localhost:7860` to access the web interface.
-
-### Python API Usage
-
-You can also use the system programmatically:
+## Programmatic Usage
 
 ```python
-from fin.orchestrator import FinChainOrchestrator
-from agents.blockchain_analyst.blockchain_analyst import BlockchainAnalyst
-# Import other agents as needed
+from config import initialize_fin_network
 
-# Initialize the orchestrator
-orchestrator = FinChainOrchestrator()
-
-# Create and register agents
-blockchain_analyst = BlockchainAnalyst()
-orchestrator.register_agent(blockchain_analyst)
-# Register other agents similarly
-
-# Ask a question
-response = orchestrator.process_query("Analyze the investment potential of Ethereum DeFi projects")
-print(response)
+orchestrator = initialize_fin_network()
+response = orchestrator.process_query(
+    "Evaluate Ethereum DeFi smart contract risks and EU MiCA compliance",
+    risk_profile="moderate",
+)
+print(response["executive_summary"])
 ```
 
-## 📊 Use Cases
+## Development & Testing
 
-1. **Investment Due Diligence**: Comprehensive analysis of blockchain projects combining technical, economic, and regulatory perspectives.
-2. **Financial Strategy Planning**: ML-powered investment advice with regulatory compliance checks and blockchain analytics.
-3. **Market Intelligence**: Real-time insights combining traditional financial data with blockchain metrics.
-4. **Regulatory Compliance**: Assessment of compliance requirements across jurisdictions for fintech and blockchain projects.
-5. **Trend Analysis**: Identification and evaluation of emerging fintech and blockchain trends.
-
-## 🛠️ Extending the System
-
-See [docs/extending.md](docs/extending.md) for guidance on creating new agents or enhancing existing ones. The system is designed to be modular and extensible, allowing you to:
-
-- Create new specialized agents
-- Integrate additional data sources
-- Enhance existing agent capabilities
-- Customize the web interface
-
-## 🔄 Development Workflow
-
-1. Run tests:
 ```bash
-pytest
+# Run the test suite
+uv run pytest -v
+
+# Lint with ruff
+uv run ruff check .
 ```
 
-2. Format code:
-```bash
-black .
-```
+## License
 
-3. Run with Docker:
-```bash
-docker build -t FinChain-Intelligence-Network .
-docker run -p 7860:7860 FinChain-Intelligence-Network
-```
-
-## 📝 License
-
-This project is licensed under the MIT License - see the LICENSE file for details.
-
-## 🤝 Contributing
-
-Contributions are welcome! Please feel free to submit a Pull Request.
-
-**Tags**: `#Blockchain` `#AI` `#FinTech` `#MachineLearning` `#MultiAgent` `#Crypto` `#InvestmentStrategy` `#RegulatoryCompliance` `#DeFi` `#TokenAnalysis` `#FetchAI` `#uAgents` `#SmartContract` `#PortfolioOptimization` `#MLOps` `#FinancialAnalytics` `#EthereumAnalysis` `#ComplianceAutomation` `#MarketIntelligence` `#Tokenomics`
+MIT License — see [LICENSE](LICENSE).

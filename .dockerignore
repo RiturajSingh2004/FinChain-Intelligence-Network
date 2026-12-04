@@ -1,0 +1,9 @@
+.git/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+data/research_history.db
+data/evidence_packs/
+logs/
+.env

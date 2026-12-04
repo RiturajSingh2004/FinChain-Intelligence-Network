@@ -1,468 +1,326 @@
 """
-FinTech Navigator Agent Implementation
+FinTech Navigator Agent - Autonomous fintech trends, live news, payment rails,
+and financial API intelligence agent.
 """
 
-import logging
-from typing import Dict, List, Any, Optional
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
 from fin.base_agent import BaseAgent
-import json
-from datetime import datetime, timedelta
+from fin.data_integration import DataIntegrationManager
+from fin.llm import LLMClient
 
 
 class FinTechNavigator(BaseAgent):
     """
-    The FinTech Navigator agent is responsible for:
-    1. Tracking fintech trends, regulations, and market movements
-    2. Monitoring financial news and interpreting impact on investments
-    3. Assisting with payment systems integration and financial API orchestration
+    Autonomous agent specializing in:
+    1. Live financial & crypto news monitoring and sentiment/impact interpretation
+    2. FinTech sector growth trends (embedded finance, real-time payments, open banking, DeFi)
+    3. Payment rail architecture & financial API orchestration guidance
+    4. Regional fintech regulatory updates
     """
-    
-    def __init__(self, config: Optional[Dict[str, Any]] = None):
-        """
-        Initialize the FinTech Navigator agent.
-        
-        Args:
-            config: Optional configuration parameters
-        """
-        name = "fintech_navigator"
-        description = "Tracks fintech trends, regulations, and market movements"
-        super().__init__(name, description, config)
-        self.fintech_trends = {}
-        self.regulatory_updates = {}
-        self.payment_systems = {}
-        self.financial_apis = {}
-        self.last_updated = datetime.now() - timedelta(days=1)  # Simulate last update was yesterday
-        
-    def _initialize_agent(self):
-        """Set up the agent with fintech data sources and API connections."""
+
+    def __init__(
+        self,
+        config: Optional[Dict[str, Any]] = None,
+        name: str = "fintech_navigator",
+        description: str = "Tracks live fintech news, market trends, payment systems, and financial APIs",
+        seed: Optional[str] = None,
+        data_manager: Optional[DataIntegrationManager] = None,
+        llm_client: Optional[LLMClient] = None,
+    ):
+        if isinstance(config, str):
+            name = config
+            config = None
+
+        self.fintech_trends: Dict[str, Dict[str, Any]] = {}
+        self.regulatory_updates: Dict[str, Dict[str, Any]] = {}
+        self.payment_systems: Dict[str, Dict[str, Any]] = {}
+        self.financial_apis: Dict[str, Dict[str, Any]] = {}
+        self.last_updated = datetime.now(timezone.utc)
+
+        super().__init__(
+            name=name,
+            description=description,
+            config=config,
+            data_manager=data_manager or DataIntegrationManager(),
+            llm_client=llm_client,
+            seed=seed,
+        )
+
+    def _initialize_agent(self) -> None:
         super()._initialize_agent()
-        # In a real implementation, this would connect to financial data APIs and news sources
-        self.logger.info("Initializing fintech data sources and API connections")
-        
-        # Initialize sample fintech data for demo purposes
-        self._initialize_sample_fintech_data()
-        
-    def _initialize_sample_fintech_data(self):
-        """Initialize sample fintech data for demo purposes."""
-        # Sample fintech trends
+        self._load_domain_knowledge()
+        self._register_tools()
+
+    def _load_domain_knowledge(self) -> None:
         self.fintech_trends = {
             "embedded_finance": {
                 "growth_rate": 0.26,
-                "market_size": 43_000_000_000,
-                "key_players": ["Stripe", "Plaid", "Marqeta"],
-                "maturity": "growing"
+                "market_size": 92_000_000_000,
+                "key_players": ["Stripe", "Plaid", "Adyen", "Marqeta"],
+                "maturity": "growing",
             },
             "decentralized_finance": {
-                "growth_rate": 0.18,
-                "market_size": 11_000_000_000,
-                "key_players": ["MakerDAO", "Compound", "Aave"],
-                "maturity": "emerging"
+                "growth_rate": 0.21,
+                "market_size": 110_000_000_000,
+                "key_players": ["Aave", "Uniswap", "MakerDAO/Sky", "Lido"],
+                "maturity": "emerging",
+            },
+            "real_world_assets": {
+                "growth_rate": 0.45,
+                "market_size": 18_000_000_000,
+                "key_players": ["BlackRock BUIDL", "Ondo", "Franklin Templeton", "Centrifuge"],
+                "maturity": "emerging",
             },
             "buy_now_pay_later": {
-                "growth_rate": 0.22,
-                "market_size": 125_000_000_000,
-                "key_players": ["Klarna", "Afterpay", "Affirm"],
-                "maturity": "maturing"
-            }
+                "growth_rate": 0.18,
+                "market_size": 160_000_000_000,
+                "key_players": ["Klarna", "Affirm", "PayPal"],
+                "maturity": "maturing",
+            },
         }
-        
-        # Sample regulatory updates
         self.regulatory_updates = {
             "eu_digital_finance_package": {
                 "region": "Europe",
                 "status": "implemented",
                 "impact": "high",
-                "summary": "Comprehensive framework for crypto-assets (MiCA) and digital operational resilience (DORA)"
+                "summary": "MiCA crypto-asset licensing and DORA operational resilience standards across EU member states.",
             },
-            "us_stablecoin_regulation": {
+            "us_stablecoin_and_payments": {
                 "region": "United States",
-                "status": "proposed",
-                "impact": "medium",
-                "summary": "Proposed framework for regulating stablecoin issuers as banks"
+                "status": "evolving",
+                "impact": "high",
+                "summary": "FedNow real-time payment expansion and federal stablecoin reserve & issuer supervision proposals.",
             },
             "uk_open_banking": {
                 "region": "United Kingdom",
                 "status": "implemented",
                 "impact": "high",
-                "summary": "Mandatory API access to banking data for authorized third parties"
-            }
+                "summary": "Mandatory Open Banking APIs and FCA Consumer Duty / crypto financial promotion rules.",
+            },
+            "india_dpi_upi": {
+                "region": "India",
+                "status": "implemented",
+                "impact": "high",
+                "summary": "UPI real-time rails, Account Aggregator framework, and RBI/FIU-IND digital finance oversight.",
+            },
         }
-        
-        # Sample payment systems
         self.payment_systems = {
             "real_time_payments": {
-                "adoption_rate": 0.65,
-                "regions": ["US", "EU", "UK", "Asia"],
-                "key_technologies": ["ISO 20022", "API connectivity"],
-                "integration_complexity": "medium"
+                "adoption_rate": 0.72,
+                "regions": ["US (FedNow/RTP)", "EU (SEPA Instant)", "UK (FPS)", "India (UPI)", "Brazil (Pix)"],
+                "key_technologies": ["ISO 20022", "API connectivity", "Tokenized accounts"],
+                "integration_complexity": "medium",
             },
-            "crypto_payments": {
-                "adoption_rate": 0.12,
-                "regions": ["Global", "El Salvador"],
-                "key_technologies": ["Lightning Network", "Stablecoins"],
-                "integration_complexity": "high"
+            "stablecoin_rails": {
+                "adoption_rate": 0.18,
+                "regions": ["Global", "LATAM", "APAC", "US/EU Institutional"],
+                "key_technologies": ["USDC/EURC", "Layer 2 settlement", "Programmable compliance"],
+                "integration_complexity": "medium",
             },
             "mobile_wallets": {
-                "adoption_rate": 0.78,
-                "regions": ["Global", "China", "Africa"],
-                "key_technologies": ["NFC", "QR codes"],
-                "integration_complexity": "low"
-            }
+                "adoption_rate": 0.82,
+                "regions": ["Global", "APAC", "North America", "Europe"],
+                "key_technologies": ["NFC", "QR codes", "Biometric tokenization"],
+                "integration_complexity": "low",
+            },
         }
-        
-        # Sample financial APIs
         self.financial_apis = {
             "open_banking": {
-                "standards": ["UK Open Banking", "Berlin Group", "FDX"],
-                "data_access": ["Account information", "Payment initiation"],
-                "security": "OAuth 2.0 + MTLS",
-                "market_penetration": "high"
+                "standards": ["UK Open Banking", "Berlin Group", "FDX", "India Account Aggregator"],
+                "data_access": ["Account information", "Payment initiation", "Cashflow underwriting"],
+                "security": "OAuth 2.0 + FAPI + mTLS",
+                "market_penetration": "high",
             },
             "payment_processing": {
-                "standards": ["ISO 8583", "ISO 20022"],
-                "data_access": ["Payment processing", "Authorization"],
-                "security": "TLS + API keys",
-                "market_penetration": "high"
+                "standards": ["ISO 20022", "ISO 8583", "EMV 3DS"],
+                "data_access": ["Authorization", "Clearing & settlement", "Fraud scoring"],
+                "security": "TLS 1.3 + PCI-DSS + Tokenization",
+                "market_penetration": "high",
             },
             "financial_data": {
-                "standards": ["FIX Protocol", "REST APIs"],
-                "data_access": ["Market data", "Analytics", "Risk assessment"],
-                "security": "API keys + IP whitelisting",
-                "market_penetration": "medium"
-            }
+                "standards": ["FIX Protocol", "REST / WebSocket APIs"],
+                "data_access": ["Real-time market feeds", "Portfolio analytics", "On-chain indexing"],
+                "security": "API keys + HMAC + IP allowlisting",
+                "market_penetration": "medium",
+            },
         }
-        
-    def process_query(self, query: str) -> Dict[str, Any]:
-        """
-        Process a fintech-related query.
-        
-        Args:
-            query: The user's query string
-            
-        Returns:
-            A dictionary containing insights and recommendations
-        """
-        self.logger.info(f"Processing fintech query: {query}")
-        
-        # Here we'd use NLP to parse the query and determine the specific fintech analysis needed
-        # For now, we'll use a simplified approach
-        
+
+    def _register_tools(self) -> None:
+        self.register_tool(
+            name="get_financial_news",
+            description="Fetch live financial and cryptocurrency news headlines matching a query.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Search topic (e.g., fintech, payments, ethereum)"},
+                    "limit": {"type": "integer", "default": 4},
+                },
+                "required": ["query"],
+            },
+            func=self.data_manager.news_data.get_financial_news,
+            tags=["news", "fintech"],
+        )
+        self.register_tool(
+            name="analyze_market_trend",
+            description="Analyze a fintech market trend (embedded_finance, decentralized_finance, real_world_assets, buy_now_pay_later).",
+            parameters={
+                "type": "object",
+                "properties": {"trend_name": {"type": "string"}},
+                "required": ["trend_name"],
+            },
+            func=self.analyze_market_trend,
+            tags=["fintech", "trends"],
+        )
+        self.register_tool(
+            name="get_regulatory_impact",
+            description="Retrieve regional fintech regulatory impact analysis (Europe, United States, United Kingdom, India).",
+            parameters={
+                "type": "object",
+                "properties": {"region": {"type": "string"}},
+                "required": ["region"],
+            },
+            func=self.get_regulatory_impact,
+            tags=["fintech", "regulation"],
+        )
+        self.register_tool(
+            name="compare_payment_systems",
+            description="Compare modern payment rails (real_time_payments, stablecoin_rails, mobile_wallets).",
+            parameters={"type": "object", "properties": {}},
+            func=lambda: self.payment_systems,
+            tags=["payments"],
+        )
+
+    async def _autonomous_execute(self, query: str, context: Dict[str, Any]) -> Dict[str, Any]:
         query_lower = query.lower()
-        response = {
-            "insights": [],
-            "recommendations": [],
-            "trends": [],
-            "confidence": 0.0
+        insights: List[str] = []
+        recommendations: List[str] = []
+        trends: List[Dict[str, Any]] = []
+        reasoning_steps: List[str] = []
+
+        tasks = []
+        reasoning_steps.append("Fetching live fintech/crypto news relevant to user query.")
+        tasks.append(self.call_tool("get_financial_news", query=query, limit=3))
+
+        # Check specific trends
+        matched_trends = [t for t in self.fintech_trends if t.replace("_", " ") in query_lower]
+        if matched_trends:
+            for t in matched_trends[:2]:
+                reasoning_steps.append(f"Analyzing specific fintech trend `{t}`.")
+                tasks.append(self.call_tool("analyze_market_trend", trend_name=t))
+        elif any(w in query_lower for w in ("trend", "market", "growth", "fintech", "innovation", "rwa")):
+            reasoning_steps.append("Evaluating top high-growth fintech sectors (embedded finance & RWAs).")
+            tasks.append(self.call_tool("analyze_market_trend", trend_name="embedded_finance"))
+            tasks.append(self.call_tool("analyze_market_trend", trend_name="real_world_assets"))
+
+        if any(w in query_lower for w in ("payment", "transfer", "wallet", "upi", "rail", "settlement")):
+            reasoning_steps.append("Comparing modern payment rails and settlement complexity.")
+            tasks.append(self.call_tool("compare_payment_systems"))
+
+        records = await asyncio.gather(*tasks)
+
+        news_sentiment: Optional[Dict[str, Any]] = None
+        for rec in records:
+            if not rec.success:
+                continue
+            res = rec.result
+            if rec.tool_name == "get_financial_news" and isinstance(res, list) and res:
+                news_sentiment = self.data_manager.news_data.score_headline_sentiment(res)
+                top_titles = [f"'{a['title']}' ({a['source']})" for a in res[:2] if a.get("title")]
+                if top_titles:
+                    insights.append(
+                        f"Latest market news (sentiment: {news_sentiment['label'].upper()} {news_sentiment['score']:+.2f}): {'; '.join(top_titles)}."
+                    )
+            elif rec.tool_name == "analyze_market_trend" and isinstance(res, dict) and not res.get("error"):
+                insights.append(
+                    f"{res['trend'].replace('_', ' ').title()}: {res['growth_rate']:.0%} annual growth, ~${res['market_size'] / 1e9:.1f}B market ({res['maturity']}); leaders: {', '.join(res['key_players'])}."
+                )
+                trends.append(res)
+                recommendations.extend(res.get("recommendations", [])[:1])
+            elif rec.tool_name == "compare_payment_systems" and isinstance(res, dict):
+                rtp = res["real_time_payments"]
+                stb = res["stablecoin_rails"]
+                insights.append(
+                    f"Real-time payment rails ({rtp['adoption_rate']:.0%} adoption via ISO 20022) and stablecoin settlement ({stb['adoption_rate']:.0%}) are reshaping cross-border liquidity."
+                )
+                recommendations.append("Adopt ISO 20022-compliant real-time payment APIs alongside programmable stablecoin settlement options for cross-border corridors.")
+
+        if any(w in query_lower for w in ("api", "open banking", "integration", "platform")):
+            ob = self.financial_apis["open_banking"]
+            insights.append(
+                f"Open Banking APIs ({', '.join(ob['standards'])}) enforce {ob['security']} for secure account and payment orchestration."
+            )
+            recommendations.append("Architect financial integrations with FAPI-compliant OAuth 2.0 + mTLS and idempotent webhook processing.")
+
+        if not insights:
+            insights.append("Embedded finance (26% YoY) and tokenized Real-World Assets (45% YoY) lead institutional fintech adoption.")
+            recommendations.append("Prioritize API-first open banking and real-time payment infrastructure for scalable market connectivity.")
+
+        confidence = min(0.90, 0.45 + 0.12 * len(insights) + 0.06 * len(records))
+        return {
+            "insights": insights,
+            "recommendations": list(dict.fromkeys(recommendations)),
+            "trends": trends,
+            "news_sentiment": news_sentiment,
+            "confidence": round(confidence, 2),
+            "mode": "tool_autonomous",
+            "tool_calls": [r.to_dict() for r in records],
+            "reasoning_steps": reasoning_steps,
         }
-        
-        # Check if query is about fintech trends
-        if any(term in query_lower for term in ["trend", "market", "growth", "emerging", "technology", "innovation"]):
-            self._analyze_fintech_trends(query, response)
-            
-        # Check if query is about regulations
-        if any(term in query_lower for term in ["regulation", "compliance", "legal", "law", "framework", "policy"]):
-            self._analyze_regulations(query, response)
-            
-        # Check if query is about payment systems
-        if any(term in query_lower for term in ["payment", "transaction", "transfer", "wallet", "banking"]):
-            self._analyze_payment_systems(query, response)
-            
-        # Check if query is about financial APIs
-        if any(term in query_lower for term in ["api", "integration", "data", "connect", "platform", "open banking"]):
-            self._analyze_financial_apis(query, response)
-            
-        # Set confidence based on how well we could answer the query
-        response["confidence"] = min(0.9, 0.3 + 0.2 * len(response["insights"]) + 0.1 * len(response["recommendations"]))
-        
-        return response
-    
-    def _analyze_fintech_trends(self, query: str, response: Dict[str, Any]):
-        """
-        Analyze fintech trends based on the query.
-        
-        Args:
-            query: The user's query
-            response: The response dictionary to update
-        """
-        # In a real implementation, this would analyze current fintech trends from various data sources
-        
-        # Extract specific trends mentioned in the query
-        specific_trends = []
-        for trend in self.fintech_trends.keys():
-            if trend.replace("_", " ") in query.lower():
-                specific_trends.append(trend)
-        
-        # If no specific trend was mentioned, provide general insights
-        if not specific_trends:
-            response["insights"].append("Embedded finance continues to be the fastest-growing fintech sector with a 26% annual growth rate")
-            response["insights"].append("Regulatory technology (RegTech) is gaining importance as financial regulations become more complex")
-            response["insights"].append("Traditional banks are increasingly partnering with fintech startups rather than competing directly")
-            
-            response["recommendations"].append("Focus on open banking and API-first solutions for maximum market connectivity")
-            response["recommendations"].append("Monitor the impact of BNPL regulations which may constrain growth in that sector")
-            
-            # Add general fintech trend information
-            response["trends"].append({
-                "category": "Market Overview",
-                "growth_sectors": ["Embedded Finance", "RegTech", "DeFi"],
-                "declining_sectors": ["Traditional Digital Payments", "Pure Lending Platforms"],
-                "investment_focus": "Infrastructure and API platforms seeing strongest VC interest"
-            })
-        else:
-            # Provide insights for specific trends
-            for trend in specific_trends:
-                trend_data = self.fintech_trends.get(trend, {})
-                if trend_data:
-                    trend_name = trend.replace("_", " ").title()
-                    response["insights"].append(f"{trend_name} market is growing at {trend_data['growth_rate']:.0%} annually with an estimated market size of ${trend_data['market_size'] / 1e9:.1f}B")
-                    response["insights"].append(f"Key players in {trend_name}: {', '.join(trend_data['key_players'])}")
-                    
-                    if trend_data['maturity'] == "emerging":
-                        response["recommendations"].append(f"Consider early strategic investments in {trend_name} for long-term positioning")
-                    elif trend_data['maturity'] == "growing":
-                        response["recommendations"].append(f"Build partnerships with established {trend_name} providers to enhance your offerings")
-                    elif trend_data['maturity'] == "maturing":
-                        response["recommendations"].append(f"Focus on differentiation and value-add features in the competitive {trend_name} space")
-                    
-                    response["trends"].append({
-                        "category": trend_name,
-                        "growth_rate": trend_data['growth_rate'],
-                        "market_size": trend_data['market_size'],
-                        "maturity": trend_data['maturity'],
-                        "key_players": trend_data['key_players']
-                    })
-    
-    def _analyze_regulations(self, query: str, response: Dict[str, Any]):
-        """
-        Analyze financial regulations based on the query.
-        
-        Args:
-            query: The user's query
-            response: The response dictionary to update
-        """
-        # In a real implementation, this would analyze regulatory data from various sources
-        
-        # Extract specific regulations or regions mentioned in the query
-        specific_regulations = []
-        for reg in self.regulatory_updates.keys():
-            if reg.replace("_", " ") in query.lower():
-                specific_regulations.append(reg)
-                
-        regions = []
-        region_keywords = {
-            "europe": "Europe", "eu": "Europe", "european": "Europe",
-            "us": "United States", "usa": "United States", "america": "United States",
-            "uk": "United Kingdom", "britain": "United Kingdom"
-        }
-        
-        for keyword, region in region_keywords.items():
-            if keyword in query.lower():
-                regions.append(region)
-        
-        # If no specific regulation or region was mentioned, provide general insights
-        if not specific_regulations and not regions:
-            response["insights"].append("Global financial regulations are becoming increasingly harmonized for digital assets and payments")
-            response["insights"].append("Regulatory focus on consumer protection and data privacy is intensifying across major markets")
-            response["insights"].append("Compliance requirements for fintech firms are growing more complex, creating barriers to entry")
-            
-            response["recommendations"].append("Invest in flexible compliance infrastructure that can adapt to evolving regulations")
-            response["recommendations"].append("Consider regulatory requirements in product design from the earliest stages")
-        else:
-            # Provide insights for specific regulations or regions
-            if specific_regulations:
-                for reg in specific_regulations:
-                    reg_data = self.regulatory_updates.get(reg, {})
-                    if reg_data:
-                        reg_name = reg.replace("_", " ").title()
-                        response["insights"].append(f"{reg_name} in {reg_data['region']} is currently {reg_data['status']} with {reg_data['impact']} impact")
-                        response["insights"].append(f"Summary: {reg_data['summary']}")
-                        
-                        if reg_data['status'] == "proposed":
-                            response["recommendations"].append(f"Monitor developments in {reg_name} and prepare contingency plans")
-                        elif reg_data['status'] == "implemented":
-                            response["recommendations"].append(f"Ensure compliance with {reg_name} requirements immediately")
-            
-            if regions:
-                for region in regions:
-                    region_regs = [r for r, data in self.regulatory_updates.items() if data['region'] == region]
-                    if region_regs:
-                        response["insights"].append(f"{region} has {len(region_regs)} major regulatory frameworks affecting fintech operations")
-                        high_impact_regs = [r.replace("_", " ").title() for r, data in self.regulatory_updates.items() 
-                                          if data['region'] == region and data['impact'] == "high"]
-                        if high_impact_regs:
-                            response["insights"].append(f"High-impact regulations in {region}: {', '.join(high_impact_regs)}")
-                        
-                        response["recommendations"].append(f"Consider regulatory expertise specific to {region} for expansion plans")
-    
-    def _analyze_payment_systems(self, query: str, response: Dict[str, Any]):
-        """
-        Analyze payment systems based on the query.
-        
-        Args:
-            query: The user's query
-            response: The response dictionary to update
-        """
-        # In a real implementation, this would analyze payment systems from various data sources
-        
-        # Extract specific payment systems mentioned in the query
-        specific_systems = []
-        for system in self.payment_systems.keys():
-            if system.replace("_", " ") in query.lower():
-                specific_systems.append(system)
-        
-        # If no specific payment system was mentioned, provide general insights
-        if not specific_systems:
-            response["insights"].append("Real-time payment systems are becoming the global standard with 65% adoption in major economies")
-            response["insights"].append("Mobile wallets have reached 78% adoption in developed markets, led by contactless payments")
-            response["insights"].append("Cryptocurrency payment acceptance is growing but remains niche at 12% global adoption")
-            
-            response["recommendations"].append("Implement real-time payment capabilities to meet growing consumer expectations")
-            response["recommendations"].append("Ensure mobile wallet compatibility across your payment stack")
-        else:
-            # Provide insights for specific payment systems
-            for system in specific_systems:
-                system_data = self.payment_systems.get(system, {})
-                if system_data:
-                    system_name = system.replace("_", " ").title()
-                    response["insights"].append(f"{system_name} have {system_data['adoption_rate']:.0%} adoption across {', '.join(system_data['regions'])}")
-                    response["insights"].append(f"Key technologies for {system_name}: {', '.join(system_data['key_technologies'])}")
-                    
-                    complexity = system_data['integration_complexity']
-                    if complexity == "low":
-                        response["recommendations"].append(f"Implement {system_name} as a priority due to high ROI and low integration complexity")
-                    elif complexity == "medium":
-                        response["recommendations"].append(f"Plan a phased approach to {system_name} integration, focusing on high-value use cases first")
-                    elif complexity == "high":
-                        response["recommendations"].append(f"Consider partnership with specialized providers for {system_name} integration to reduce complexity")
-    
-    def _analyze_financial_apis(self, query: str, response: Dict[str, Any]):
-        """
-        Analyze financial APIs based on the query.
-        
-        Args:
-            query: The user's query
-            response: The response dictionary to update
-        """
-        # In a real implementation, this would analyze financial API data from various sources
-        
-        # Extract specific API categories mentioned in the query
-        specific_apis = []
-        for api in self.financial_apis.keys():
-            if api.replace("_", " ") in query.lower():
-                specific_apis.append(api)
-        
-        # If no specific API category was mentioned, provide general insights
-        if not specific_apis:
-            response["insights"].append("API-first infrastructure is becoming the standard for financial services delivery")
-            response["insights"].append("Open Banking APIs have seen rapid adoption with PSD2 in Europe and similar initiatives globally")
-            response["insights"].append("Financial data APIs are consolidating through major acquisitions (e.g., Visa-Plaid, Mastercard-Finicity)")
-            
-            response["recommendations"].append("Design with API-first architecture to maximize flexibility and partnership opportunities")
-            response["recommendations"].append("Standardize API security using OAuth 2.0 and MTLS for industry best practices")
-        else:
-            # Provide insights for specific API categories
-            for api in specific_apis:
-                api_data = self.financial_apis.get(api, {})
-                if api_data:
-                    api_name = api.replace("_", " ").title()
-                    response["insights"].append(f"{api_name} APIs use standards including: {', '.join(api_data['standards'])}")
-                    response["insights"].append(f"{api_name} APIs provide access to: {', '.join(api_data['data_access'])}")
-                    response["insights"].append(f"Market penetration: {api_data['market_penetration']}, Security: {api_data['security']}")
-                    
-                    if api_data['market_penetration'] == "high":
-                        response["recommendations"].append(f"Prioritize {api_name} API integration as part of core infrastructure")
-                    else:
-                        response["recommendations"].append(f"Evaluate {api_name} API providers based on data quality and reliability metrics")
-    
+
     def get_capabilities(self) -> List[str]:
-        """
-        Return a list of the agent's capabilities.
-        
-        Returns:
-            A list of capability descriptions
-        """
         return [
-            "Track fintech trends, regulations, and market movements",
-            "Monitor financial news and interpret impact on investments",
-            "Assist with payment systems integration and selection",
-            "Guide financial API orchestration and implementation",
-            "Analyze regulatory implications of financial products",
-            "Compare technology stacks across financial service providers"
+            "Monitor live financial and crypto news headlines and market impact",
+            "Analyze fintech growth trends (embedded finance, RWAs, DeFi, BNPL)",
+            "Compare payment systems (ISO 20022 real-time rails, stablecoins, mobile wallets)",
+            "Guide financial API orchestration and Open Banking security (FAPI/mTLS)",
+            "Assess regional fintech regulatory landscapes",
         ]
-    
+
     def analyze_market_trend(self, trend_name: str) -> Dict[str, Any]:
-        """
-        Analyze a specific market trend in detail.
-        
-        Args:
-            trend_name: The name of the trend to analyze
-            
-        Returns:
-            A dictionary containing analysis results
-        """
-        # Normalize the trend name
         trend_key = trend_name.lower().replace(" ", "_")
-        
-        trend_data = self.fintech_trends.get(trend_key, {})
+        trend_data = self.fintech_trends.get(trend_key)
         if not trend_data:
             return {
                 "error": f"Trend {trend_name} not found in database",
-                "recommendations": ["Focus on established trends with verifiable market momentum"]
+                "available_trends": list(self.fintech_trends.keys()),
+                "recommendations": ["Focus on verified high-momentum sectors such as embedded finance or RWAs"],
             }
-        
-        # In a real implementation, this would provide much more detailed analysis
-        
         return {
             "trend": trend_name,
-            "growth_rate": trend_data['growth_rate'],
-            "market_size": trend_data['market_size'],
-            "maturity": trend_data['maturity'],
-            "key_players": trend_data['key_players'],
-            "analysis": f"The {trend_name} market is {trend_data['maturity']} with a {trend_data['growth_rate']:.0%} annual growth rate",
+            "growth_rate": trend_data["growth_rate"],
+            "market_size": trend_data["market_size"],
+            "maturity": trend_data["maturity"],
+            "key_players": trend_data["key_players"],
+            "analysis": f"The {trend_name.replace('_', ' ')} market is {trend_data['maturity']} at {trend_data['growth_rate']:.0%} annual growth.",
             "recommendations": [
-                f"{'Consider early investment for long-term positioning' if trend_data['maturity'] == 'emerging' else 'Build strategic partnerships with established players' if trend_data['maturity'] == 'growing' else 'Focus on differentiation in this maturing market'}",
-                f"Identify specific niches within {trend_name} that align with your core competencies",
-                f"Monitor regulatory developments around {trend_name} as they may impact growth trajectory"
-            ]
+                "Build strategic partnerships with established API infrastructure providers"
+                if trend_data["maturity"] == "growing"
+                else "Position early with pilot allocations while monitoring regulatory clarity"
+                if trend_data["maturity"] == "emerging"
+                else "Differentiate on underwriting quality and unit economics in a maturing market"
+            ],
         }
-    
+
     def get_regulatory_impact(self, region: str) -> Dict[str, Any]:
-        """
-        Get regulatory impact analysis for a specific region.
-        
-        Args:
-            region: The region to analyze
-            
-        Returns:
-            A dictionary containing regulatory impact analysis
-        """
-        # Extract regulations for the specified region
-        region_regs = {k: v for k, v in self.regulatory_updates.items() if v['region'].lower() == region.lower()}
-        
+        region_regs = {k: v for k, v in self.regulatory_updates.items() if v["region"].lower() == region.lower()}
         if not region_regs:
             return {
-                "error": f"No regulations found for region {region} in database",
-                "recommendations": ["Consider consulting with regional regulatory experts"]
+                "error": f"No regulations found for region {region}",
+                "recommendations": ["Consult regional regulatory counsel"],
             }
-        
-        # Categorize regulations by impact and status
-        high_impact = [k for k, v in region_regs.items() if v['impact'] == 'high']
-        implemented = [k for k, v in region_regs.items() if v['status'] == 'implemented']
-        proposed = [k for k, v in region_regs.items() if v['status'] == 'proposed']
-        
-        # In a real implementation, this would provide much more detailed analysis
-        
+        high_impact = [k for k, v in region_regs.items() if v["impact"] == "high"]
         return {
             "region": region,
             "total_regulations": len(region_regs),
             "high_impact_count": len(high_impact),
-            "implemented_count": len(implemented),
-            "proposed_count": len(proposed),
-            "key_regulations": [k.replace("_", " ").title() for k in region_regs.keys()],
-            "analysis": f"{region} has {len(high_impact)} high-impact regulations affecting financial services",
+            "key_regulations": [k.replace("_", " ").title() for k in region_regs],
+            "summaries": [v["summary"] for v in region_regs.values()],
             "recommendations": [
-                "Ensure compliance with implemented regulations immediately",
-                "Monitor proposed regulations and prepare contingency plans",
-                f"Consider specialized legal counsel for {region} operations"
-            ]
-        } 
+                f"Align product roadmap with {region} digital finance and licensing mandates."
+            ],
+        }
