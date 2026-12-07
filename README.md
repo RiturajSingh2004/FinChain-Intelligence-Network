@@ -10,6 +10,8 @@
 
 ## Architecture
 
+![System Architecture](system_architecture_diagram.png)
+
 FIN coordinates five tool-using specialist agents through a supervisor orchestrator (`FinChainOrchestrator`):
 
 1. **Supervisor Planning** — Decomposes user queries into specialist sub-tasks (using an LLM supervisor when configured, or an intent/entity router out of the box).
